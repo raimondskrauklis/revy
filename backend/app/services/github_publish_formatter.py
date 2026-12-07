@@ -150,10 +150,21 @@ class PublishFormatResult:
 
 
 def verdict_groups(ctx: PublishFormatContext) -> list[GitHubFindingGroupORM]:
-    """PR-wide active groups for verdict copy; falls back to generation groups."""
-    if ctx.pr_active_groups is not None:
-        return ctx.pr_active_groups
-    return ctx.groups
+    """Deduplicated open findings shown on either review table."""
+    if ctx.pr_active_groups is None:
+        return ctx.groups
+    return list({
+        group_identity_key(group): group
+        for group in (*ctx.pr_active_groups, *ctx.groups)
+        if group.state == GitHubFindingGroupState.active
+    }.values())
+
+
+def compute_check_conclusion(groups: list[GitHubFindingGroupORM]) -> str:
+    active = _active_groups(groups)
+    if any(group.severity != FindingSeverity.info for group in active):
+        return "failure"
+    return "neutral" if active else "success"
 
 
 def extract_summary_blocks_section(markdown: str) -> str | None:
@@ -516,6 +527,8 @@ _RESOLVED_METHOD_LABELS = (
 _HIDDEN_FILTER_KEYS = (
     ("collapsed_hidden", "collapsed inline threads"),
     ("orphan_never_inlined_hidden", "never-inlined summary-only"),
+    ("addressed_pending_hidden", "addressed, awaiting closure"),
+    ("other_hidden", "other findings not shown"),
     ("compare_failed_hidden", "compare/closure blocked"),
 )
 
@@ -757,6 +770,8 @@ def format_pr_resolution_rollup_block(rollup: dict[str, object]) -> str:
         f"| Resolved (lifetime) | {resolved} |",
         f"| Still open (in tables) | {still_open} |",
     ]
+    if "still_open_total" in rollup:
+        lines.append(f"| Still open (total) | {int(rollup['still_open_total'] or 0)} |")
     if hidden_total > 0:
         lines.append(f"| Hidden from tables | {hidden_total} |")
 
@@ -846,10 +861,9 @@ def format_pr_rollup_check_one_liner(rollup: dict[str, object]) -> str:
     resolved = int(rollup.get("resolved_count") or 0)
     raised = int(rollup.get("raised_count") or 0)
     still_open = int(rollup.get("still_open_display") or 0)
-    return (
-        f"**PR (lifetime):** {resolved} resolved / {raised} raised; "
-        f"{still_open} still open"
-    )
+    total = rollup.get("still_open_total")
+    open_label = f"{total} still open ({still_open} shown)" if isinstance(total, int) else f"{still_open} still open"
+    return f"**PR (lifetime):** {resolved} resolved / {raised} raised; {open_label}"
 
 
 def format_push_delta_check_one_liner(ctx: PublishFormatContext) -> str:
@@ -1197,6 +1211,8 @@ def build_check_run_summary(ctx: PublishFormatContext) -> str:
     lines = [
         "## Revy review",
         "",
+        f"**Reviewed head:** `{ctx.head_sha}`",
+        f"**Merge recommendation:** {_merge_recommendation(verdict)}",
         f"**Confidence:** {confidence}/5",
         "",
     ]
@@ -1239,7 +1255,7 @@ def _merge_recommendation(groups: list[GitHubFindingGroupORM]) -> str:
     if any(g.severity in (FindingSeverity.critical, FindingSeverity.error) for g in active):
         return "Fix before merge — critical or error-severity findings need attention."
     if any(g.severity == FindingSeverity.warning for g in active):
-        return "Review warnings before merge — no critical blockers flagged."
+        return "Review warnings before merge — open warnings prevent a clean Revy check."
     return "Informational findings only — merge risk appears low pending your judgment."
 
 

@@ -116,9 +116,10 @@ async def _continuation_candidate(
     pull_request_id: UUID,
     file_path: str | None,
     category: FindingCategory | str,
+    claim_slot: str,
     bound_this_run: set[UUID],
 ) -> GitHubFindingGroupORM | None:
-    """Nearby = same file_path. Bind only when exactly one unbound active leftover."""
+    """Prefer the same claim at the current path; otherwise require one candidate."""
     if not file_path:
         return None
     stmt = select(GitHubFindingGroupORM).where(
@@ -130,6 +131,9 @@ async def _continuation_candidate(
     if bound_this_run:
         stmt = stmt.where(GitHubFindingGroupORM.id.notin_(tuple(bound_this_run)))
     candidates = list(await session.scalars(stmt))
+    matching = [group for group in candidates if group.claim_slot == claim_slot]
+    if len(matching) == 1:
+        return matching[0]
     if len(candidates) != 1:
         return None
     return candidates[0]
@@ -194,6 +198,7 @@ async def _bind_group_for_finding(
             pull_request_id=pull_request_id,
             file_path=finding.file_path,
             category=finding.category,
+            claim_slot=finding_claim_slot,
             bound_this_run=bound_this_run,
         )
         bound_via = "continuation"

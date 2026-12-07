@@ -168,6 +168,7 @@ class ResolutionMethod(str, Enum):
     """github_finding_groups.resolution_method — finding-resolution closure."""
 
     absent_and_addressed = "absent_and_addressed"
+    path_removed = "path_removed"
     judge_dismissed = "judge_dismissed"
     verification_dismissed = "verification_dismissed"
     human_dismissed = "human_dismissed"

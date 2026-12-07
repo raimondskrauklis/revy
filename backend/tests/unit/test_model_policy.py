@@ -54,18 +54,19 @@ async def test_resolve_rtu_platform_defaults():
         mock_settings.effective_reviewer_provider = "rtu"
         mock_settings.effective_rtu_api_key = "rtu-key"
         mock_settings.revy_rtu_model_standard = "azure_ai/kimi-k2.7-code"
-        mock_settings.revy_rtu_model_deep = "azure_ai/claude-fable-5-1"
-        mock_settings.revy_rtu_model_critical = "azure_ai/claude-fable-5-1"
+        mock_settings.revy_rtu_model_deep = "azure_ai/claude-opus-5-5"
+        mock_settings.revy_rtu_model_critical = "azure_ai/claude-opus-5-5"
         mock_settings.effective_judge_provider = "rtu"
-        mock_settings.revy_rtu_model_judge = "azure_ai/claude-opus-5"
+        mock_settings.revy_rtu_model_judge = "azure_ai/claude-opus-5-5"
 
         reviewer = await resolve_model(session, workspace_id, ModelRole.reviewer_standard)
         deep = await resolve_model(session, workspace_id, ModelRole.reviewer_deep)
+        critical = await resolve_model(session, workspace_id, ModelRole.reviewer_critical)
         judge = await resolve_model(session, workspace_id, ModelRole.judge)
 
     assert reviewer == ModelRef(provider="rtu", model_id="azure_ai/kimi-k2.7-code")
-    assert deep == ModelRef(provider="rtu", model_id="azure_ai/claude-fable-5-1")
-    assert judge == ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5")
+    assert deep == ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5-5")
+    assert critical == judge == ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5-5")
 
 
 @pytest.mark.asyncio
@@ -149,7 +150,7 @@ async def test_resolve_unsupported_judge_provider_falls_back_to_default():
             ModelRole.judge,
             require_credentials=False,
         )
-    assert model_ref == ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5")
+    assert model_ref == ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5-5")
 
 
 def test_reviewer_llm_enabled_disabled_without_key():
@@ -207,9 +208,9 @@ def test_platform_model_defaults_keep_moonshot_and_rtu_separate():
     assert fields["revy_moonshot_model_deep"].default == "kimi-k3"
     assert fields["revy_moonshot_model_critical"].default == "kimi-k3"
     assert fields["revy_rtu_model_standard"].default == "azure_ai/kimi-k2.7-code"
-    assert fields["revy_rtu_model_deep"].default == "azure_ai/claude-fable-5-1"
-    assert fields["revy_rtu_model_critical"].default == "azure_ai/claude-fable-5-1"
-    assert fields["revy_rtu_model_judge"].default == "azure_ai/claude-opus-5"
+    assert fields["revy_rtu_model_deep"].default == "azure_ai/claude-opus-5-5"
+    assert fields["revy_rtu_model_critical"].default == "azure_ai/claude-opus-5-5"
+    assert fields["revy_rtu_model_judge"].default == "azure_ai/claude-opus-5-5"
     assert fields["revy_anthropic_gateway_model"].default is None
     assert fields["revy_judge_provider"].default == "rtu"
     assert fields["revy_llm_provider"].default == "rtu"
@@ -240,6 +241,8 @@ async def test_dispatch_passes_model_id_to_moonshot():
         timeout_seconds=30.0,
         api_url=None,
         api_key=None,
+        recorder=None,
+        recover_truncation=False,
     )
 
 
@@ -271,6 +274,8 @@ async def test_dispatch_passes_rtu_url_and_key():
         timeout_seconds=30.0,
         api_url="https://llm.ai.rtu.lv/v1/chat/completions",
         api_key="rtu-key",
+        recorder=None,
+        recover_truncation=False,
     )
 
 
@@ -279,7 +284,7 @@ async def test_dispatch_passes_rtu_judge_url_and_key():
     from app.integrations.llm_dispatch import call_judge_llm
 
     client = AsyncMock()
-    model_ref = ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5")
+    model_ref = ModelRef(provider="rtu", model_id="azure_ai/claude-opus-5-5")
     with patch("app.integrations.llm_dispatch.settings") as mock_settings:
         mock_settings.rtu_messages_url = "https://llm.ai.rtu.lv/v1/messages"
         mock_settings.effective_rtu_api_key = "rtu-key"
@@ -296,7 +301,7 @@ async def test_dispatch_passes_rtu_judge_url_and_key():
     judge_mock.assert_awaited_once_with(
         client,
         user_prompt="prompt",
-        model_id="azure_ai/claude-opus-5",
+        model_id="azure_ai/claude-opus-5-5",
         timeout_seconds=30.0,
         system_prompt=None,
         messages_url="https://llm.ai.rtu.lv/v1/messages",

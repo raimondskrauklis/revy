@@ -572,7 +572,20 @@ async def apply_resolution_status_for_synchronize(
         new_revision=new_revision,
     )
 
-    file_paths = frozenset(group.file_path for group in active_groups if group.file_path)
+    renamed_group_ids: set[UUID] = set()
+    if not compare_result.compare_failed and compare_result.renamed_from_paths:
+        for group in active_groups:
+            new_path = compare_result.renamed_paths.get(group.file_path)
+            if new_path is not None:
+                group.file_path = new_path
+                group.resolution_status = ResolutionStatus.still_open
+                group.closure_blocked_reason = None
+                renamed_group_ids.add(group.id)
+
+    file_paths = frozenset(
+        group.file_path for group in active_groups
+        if group.file_path and group.id not in renamed_group_ids
+    )
     compare_fast_path = not compare_result.compare_failed
     absent_by_path = await paths_absent_at_head(
         session,
@@ -583,8 +596,8 @@ async def apply_resolution_status_for_synchronize(
         renamed_from_paths=compare_result.renamed_from_paths if compare_fast_path else None,
     )
 
-    updated = 0
-    updated_group_ids: set[UUID] = set()
+    updated = len(renamed_group_ids)
+    updated_group_ids = set(renamed_group_ids)
 
     def _count_group_update(group: GitHubFindingGroupORM) -> None:
         nonlocal updated
@@ -597,6 +610,8 @@ async def apply_resolution_status_for_synchronize(
     finding_lines_by_group = await _latest_finding_lines_by_group_ids(session, cohort_group_ids)
 
     for group in cohort_groups:
+        if group.id in renamed_group_ids:
+            continue
         if compare_result.compare_failed:
             group.closure_blocked_reason = COMPARE_FAILED_REASON
             group.resolution_status = ResolutionStatus.still_open
@@ -616,7 +631,7 @@ async def apply_resolution_status_for_synchronize(
 
     for group in active_groups:
         file_path = group.file_path
-        if not file_path:
+        if not file_path or group.id in renamed_group_ids:
             continue
 
         absent = absent_by_path.get(file_path)
@@ -693,14 +708,12 @@ def _in_sync_stamp_cohort(
 def _is_hygiene_path_removed_closure(
     group: GitHubFindingGroupORM,
     *,
-    prior_revision_ids: frozenset[UUID],
     current_revision_id: UUID,
 ) -> bool:
     return (
         group.state == GitHubFindingGroupState.resolved
-        and group.resolution_method == ResolutionMethod.absent_and_addressed
+        and group.resolution_method == ResolutionMethod.path_removed
         and group.resolved_at_revision_id == current_revision_id
-        and group.last_seen_revision_id not in prior_revision_ids
     )
 
 
@@ -737,7 +750,6 @@ def build_resolution_pass_manifest(
         and not _is_pre_sync_resolved(group, current_revision_id=current_revision_id)
         and not _is_hygiene_path_removed_closure(
             group,
-            prior_revision_ids=prior_revision_ids,
             current_revision_id=current_revision_id,
         )
     ]
@@ -754,7 +766,6 @@ def build_resolution_pass_manifest(
         if group.state != GitHubFindingGroupState.superseded
         and _is_hygiene_path_removed_closure(
             group,
-            prior_revision_ids=prior_revision_ids,
             current_revision_id=current_revision_id,
         )
     )
@@ -763,7 +774,6 @@ def build_resolution_pass_manifest(
         for group in transitions
         if not _is_hygiene_path_removed_closure(
             group,
-            prior_revision_ids=prior_revision_ids,
             current_revision_id=current_revision_id,
         )
     ]

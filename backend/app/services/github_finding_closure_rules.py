@@ -40,10 +40,11 @@ def should_close_absent_and_addressed(
 def closure_fields_for_absent_and_addressed(
     *,
     resolved_at_revision_id: UUID,
+    path_gone: bool = False,
 ) -> dict[str, object]:
     return {
         "state": GitHubFindingGroupState.resolved,
-        "resolution_method": ResolutionMethod.absent_and_addressed,
+        "resolution_method": ResolutionMethod.path_removed if path_gone else ResolutionMethod.absent_and_addressed,
         "resolved_at_revision_id": resolved_at_revision_id,
         "closure_blocked_reason": None,
     }
@@ -101,7 +102,7 @@ def should_reopen_absent_and_addressed(
     """FR-Q13: re-raise resolved group that is bound again (same identity reappeared after H2 closure)."""
     if state != GitHubFindingGroupState.resolved:
         return False
-    if resolution_method != ResolutionMethod.absent_and_addressed:
+    if resolution_method not in (ResolutionMethod.absent_and_addressed, ResolutionMethod.path_removed):
         return False
     return bound_this_run
 

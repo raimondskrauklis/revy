@@ -157,7 +157,7 @@ async def test_review_model_request_matches_run_model_id():
     with patch(
         "app.services.github_review.llm_dispatch.call_review_llm",
         AsyncMock(return_value='{"findings":[]}'),
-    ):
+    ) as dispatch_mock:
         with patch(
             "app.services.github_review.start_attempt",
             AsyncMock(return_value=uuid.uuid4()),
@@ -181,4 +181,5 @@ async def test_review_model_request_matches_run_model_id():
                     recorder=recorder,
                 )
 
-    start_mock.assert_awaited_once_with(recorder)
+    start_mock.assert_not_awaited()
+    assert dispatch_mock.await_args.kwargs["recorder"] is recorder

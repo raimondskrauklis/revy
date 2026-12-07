@@ -2,7 +2,7 @@
 """GitHub compare patches — shared helper for judge and resolution metrics."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +24,7 @@ class ComparePatchesResult:
     removed_paths: frozenset[str] = frozenset()
     deleted_paths: frozenset[str] = frozenset()
     renamed_from_paths: frozenset[str] = frozenset()
+    renamed_paths: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,6 +91,8 @@ async def fetch_compare_patches(
         removed_paths,
         deleted_paths,
         renamed_from_paths,
+        {item.previous_filename: item.filename for item in compare.files
+         if item.status == "renamed" and item.previous_filename},
     )
 
 

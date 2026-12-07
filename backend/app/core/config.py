@@ -109,9 +109,9 @@ class Settings(BaseSettings):
     rtu_api_base: str = "https://llm.ai.rtu.lv"
     rtu_api_key: str | None = None
     revy_rtu_model_standard: str = "azure_ai/kimi-k2.7-code"
-    revy_rtu_model_deep: str = "azure_ai/claude-fable-5-1"
-    revy_rtu_model_critical: str = "azure_ai/claude-fable-5-1"
-    revy_rtu_model_judge: str = "azure_ai/claude-opus-5"
+    revy_rtu_model_deep: str = "azure_ai/claude-opus-5-5"
+    revy_rtu_model_critical: str = "azure_ai/claude-opus-5-5"
+    revy_rtu_model_judge: str = "azure_ai/claude-opus-5-5"
     # Direct Anthropic Messages API (api.anthropic.com) — switch-back only.
     revy_anthropic_model: str = "claude-sonnet-5"
     revy_judge_structured_output: bool = False

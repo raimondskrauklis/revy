@@ -132,7 +132,7 @@ async def test_http_timeout_writes_attempt_row_and_checkpoint_survives():
 
 @pytest.mark.asyncio
 async def test_call_llm_timeout_records_failed_attempt():
-    model_ref = ModelRef(provider="moonshot", model_id="kimi-k2.7-code")
+    model_ref = ModelRef(provider="bedrock", model_id="test-bedrock-model")
     recorder = LlmAttemptStartContext(
         pipeline_run_id=uuid.uuid4(),
         review_run_id=uuid.uuid4(),
@@ -170,7 +170,7 @@ async def test_call_llm_timeout_records_failed_attempt():
 
 @pytest.mark.asyncio
 async def test_call_llm_http_status_error_records_status():
-    model_ref = ModelRef(provider="moonshot", model_id="kimi-k2.7-code")
+    model_ref = ModelRef(provider="bedrock", model_id="test-bedrock-model")
     recorder = LlmAttemptStartContext(
         pipeline_run_id=uuid.uuid4(),
         review_run_id=uuid.uuid4(),

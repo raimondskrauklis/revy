@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.constants.enums import GitHubReviewRunStatus, PipelineStepType
+from app.constants.enums import GitHubReviewRunFailureClass, GitHubReviewRunStatus, PipelineStepType
 from app.core.database import get_db_context
 from app.core.logging import get_logger
 from app.services.github_generation_lifecycle import is_review_run_superseded
@@ -71,6 +71,7 @@ async def _record_review_pipeline_trace(
             session,
             pipeline_run_id=pipeline_run.id,
             summary=run.error_message or "Review run failed",
+            mark_prior_review_stale=run.failure_class == GitHubReviewRunFailureClass.truncated,
         )
 
 

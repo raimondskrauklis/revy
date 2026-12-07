@@ -54,6 +54,10 @@ class LlmAttemptFailContext:
     wait_ms: int | None = None
     http_status: int | None = None
     response_text: str | None = None
+    response_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    finish_reason: str | None = None
 
 
 def _preview_and_hash(response_text: str | None) -> tuple[str | None, str | None]:
@@ -150,6 +154,10 @@ async def fail_attempt(
         if row is None:
             return
         row.failure_class = failure_class
+        row.response_model = context.response_model
+        row.input_tokens = context.input_tokens
+        row.output_tokens = context.output_tokens
+        row.finish_reason = context.finish_reason
         row.wait_ms = context.wait_ms
         row.http_status = context.http_status
         row.response_preview = preview

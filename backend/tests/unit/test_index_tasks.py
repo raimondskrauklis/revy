@@ -75,7 +75,10 @@ def test_index_pull_request_revision_finalizes_check_when_review_enqueue_fails()
     )
     completed_job.id = job.id
 
-    with patch("app.workers.index_tasks.get_db_context", return_value=db_context):
+    with (
+        patch("app.workers.index_tasks.get_db_context", return_value=db_context),
+        patch("app.workers.index_tasks.is_authoritative_for_pull_request_head", AsyncMock(return_value=True)),
+    ):
         with patch(
             "app.workers.index_tasks.run_index_job",
             AsyncMock(return_value=completed_job),
@@ -150,7 +153,10 @@ def test_index_pull_request_revision_finalizes_neutral_check_for_draft_pull_requ
     )
     completed_job.id = job.id
 
-    with patch("app.workers.index_tasks.get_db_context", return_value=db_context):
+    with (
+        patch("app.workers.index_tasks.get_db_context", return_value=db_context),
+        patch("app.workers.index_tasks.is_authoritative_for_pull_request_head", AsyncMock(return_value=True)),
+    ):
         with patch(
             "app.workers.index_tasks.run_index_job",
             AsyncMock(return_value=completed_job),
@@ -236,7 +242,10 @@ def test_index_pull_request_revision_uses_split_db_context_when_index_fails():
     )
     failed_job.id = job.id
 
-    with patch("app.workers.index_tasks.get_db_context", side_effect=make_db_context):
+    with (
+        patch("app.workers.index_tasks.get_db_context", side_effect=make_db_context),
+        patch("app.workers.index_tasks.is_authoritative_for_pull_request_head", AsyncMock(return_value=True)),
+    ):
         with patch(
             "app.workers.index_tasks.run_index_job",
             AsyncMock(return_value=failed_job),

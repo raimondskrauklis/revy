@@ -70,6 +70,7 @@ ISSUE_COMMENT_FORMAT_SYSTEM_PROMPT = (
     "Keep under 12000 characters."
 )
 
+_K2_RECOVERY_BUDGET = 65_536
 _K2_THINKING_MODEL_PREFIXES = (
     "kimi-k2.7-code",
     "kimi-k2.6",
@@ -108,8 +109,21 @@ def _reasoning_effort_for_profile(profile: str) -> str:
     return "high"
 
 
-def _max_completion_tokens() -> int:
-    return settings.revy_moonshot_max_completion_tokens
+class LlmResponseTruncatedError(ServiceUnavailableError):
+    def __init__(self) -> None:
+        super().__init__(message="Review model response truncated", error_code="llm_truncated")
+
+
+def can_retry_with_larger_budget(model: str) -> bool:
+    return (
+        model.strip().lower() == "azure_ai/kimi-k2.7-code"
+        and settings.revy_moonshot_max_completion_tokens < _K2_RECOVERY_BUDGET
+    )
+
+
+def _token_count(usage: object, key: str) -> int | None:
+    value = usage.get(key) if isinstance(usage, dict) else None
+    return value if isinstance(value, int) else None
 
 
 def _chat_completions_url() -> str:
@@ -125,6 +139,7 @@ def _chat_completion_body(
     profile: str,
     messages: list[dict[str, str]],
     json_response: bool = True,
+    recover_truncation: bool = False,
 ) -> dict[str, object]:
     body: dict[str, object] = {
         "model": model,
@@ -138,7 +153,8 @@ def _chat_completion_body(
         return body
     if _uses_k2_thinking_params(model):
         # K2 thinking: reasoning_content + content share budget; API default ~1024 when omitted.
-        body["max_completion_tokens"] = _max_completion_tokens()
+        budget = settings.revy_moonshot_max_completion_tokens
+        body["max_completion_tokens"] = max(budget, _K2_RECOVERY_BUDGET) if recover_truncation else budget
         return body
     if _uses_claude_chat_params(model):
         # RTU: "does not support temperature=0.2. Only temperature=1 is supported."
@@ -148,6 +164,9 @@ def _chat_completion_body(
 
 
 def _extract_message_content(choice: dict, *, model: str) -> str:
+    finish_reason = choice.get("finish_reason")
+    if finish_reason == "length":
+        raise LlmResponseTruncatedError()
     message = choice.get("message")
     if not isinstance(message, dict):
         raise ServiceUnavailableError(
@@ -157,7 +176,6 @@ def _extract_message_content(choice: dict, *, model: str) -> str:
     content = message.get("content")
     if isinstance(content, str) and content.strip():
         return content
-    finish_reason = choice.get("finish_reason")
     reasoning_content = message.get("reasoning_content")
     reasoning_chars = len(reasoning_content) if isinstance(reasoning_content, str) else 0
     logger.error(
@@ -169,11 +187,6 @@ def _extract_message_content(choice: dict, *, model: str) -> str:
             "reasoning_content_chars": reasoning_chars,
         },
     )
-    if finish_reason == "length":
-        raise ServiceUnavailableError(
-            message="Moonshot review response truncated",
-            error_code="llm_error",
-        )
     raise ServiceUnavailableError(
         message="Moonshot review response invalid",
         error_code="llm_error",
@@ -202,6 +215,7 @@ async def _complete_chat(
     model_id: str | None = None,
     timeout_seconds: float | None = None,
     json_response: bool = True,
+    recover_truncation: bool = False,
     recorder: LlmAttemptStartContext | None = None,
     api_url: str | None = None,
     api_key: str | None = None,
@@ -232,6 +246,13 @@ async def _complete_chat(
     attempt_started = time.monotonic()
     if recorder is not None:
         attempt_id = await try_start_attempt(recorder)
+    body = _chat_completion_body(
+        model=model,
+        profile=profile,
+        messages=messages,
+        json_response=json_response,
+        recover_truncation=recover_truncation,
+    )
     try:
         response = await client.post(
             url,
@@ -239,12 +260,7 @@ async def _complete_chat(
                 "Authorization": f"Bearer {key}",
                 "Content-Type": "application/json",
             },
-            json=_chat_completion_body(
-                model=model,
-                profile=profile,
-                messages=messages,
-                json_response=json_response,
-            ),
+            json=body,
             timeout=timeout_seconds
             or settings.revy_revision_llm_http_timeout_seconds(profile),
         )
@@ -263,25 +279,40 @@ async def _complete_chat(
                 message="Moonshot review response invalid",
                 error_code="llm_error",
             )
-        content = _extract_message_content(first, model=model)
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        metadata = {
+            "response_model": data.get("model") if isinstance(data.get("model"), str) else None,
+            "input_tokens": _token_count(usage, "prompt_tokens"),
+            "output_tokens": _token_count(usage, "completion_tokens"),
+            "finish_reason": first.get("finish_reason") if isinstance(first.get("finish_reason"), str) else None,
+            "wait_ms": int((time.monotonic() - attempt_started) * 1000),
+            "http_status": response.status_code,
+        }
+        try:
+            content = _extract_message_content(first, model=model)
+        except LlmResponseTruncatedError:
+            logger.warning(
+                "review_model_response_truncated",
+                extra={
+                    **metadata,
+                    "model": model,
+                    "max_completion_tokens": body.get("max_completion_tokens"),
+                    "reasoning_tokens": _token_count(usage.get("completion_tokens_details"), "reasoning_tokens"),
+                },
+            )
+            if attempt_id is not None:
+                await try_fail_attempt(
+                    attempt_id,
+                    context=LlmAttemptFailContext(
+                        failure_class=GitHubReviewRunFailureClass.truncated,
+                        **metadata,
+                    ),
+                )
+            raise
         if attempt_id is not None:
-            usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
             await try_complete_attempt(
                 attempt_id,
-                context=LlmAttemptCompleteContext(
-                    input_tokens=usage.get("prompt_tokens")
-                    if isinstance(usage.get("prompt_tokens"), int)
-                    else None,
-                    output_tokens=usage.get("completion_tokens")
-                    if isinstance(usage.get("completion_tokens"), int)
-                    else None,
-                    finish_reason=first.get("finish_reason")
-                    if isinstance(first.get("finish_reason"), str)
-                    else None,
-                    wait_ms=int((time.monotonic() - attempt_started) * 1000),
-                    http_status=response.status_code,
-                    response_text=content,
-                ),
+                context=LlmAttemptCompleteContext(**metadata, response_text=content),
             )
         return content
     except httpx.TimeoutException as exc:
@@ -311,6 +342,8 @@ async def _complete_chat(
                 ),
                 exc=exc,
             )
+        raise
+    except LlmResponseTruncatedError:
         raise
     except ServiceUnavailableError as exc:
         if attempt_id is not None:
@@ -356,6 +389,8 @@ async def complete_review(
     timeout_seconds: float | None = None,
     api_url: str | None = None,
     api_key: str | None = None,
+    recorder: LlmAttemptStartContext | None = None,
+    recover_truncation: bool = False,
 ) -> str:
     return await _complete_chat(
         client,
@@ -365,6 +400,8 @@ async def complete_review(
         model_id=model_id,
         timeout_seconds=timeout_seconds,
         json_response=True,
+        recover_truncation=recover_truncation,
+        recorder=recorder,
         api_url=api_url,
         api_key=api_key,
     )

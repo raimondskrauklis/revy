@@ -2,21 +2,25 @@
 """Moonshot review client — R4."""
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import httpx
 import pytest
 
+from app.constants.enums import GitHubReviewRunFailureClass, LlmCallOperationName, LlmCallStepType
 from app.core.exceptions import ServiceUnavailableError
 from app.integrations.moonshot_review import (
     ISSUE_COMMENT_FORMAT_SYSTEM_PROMPT,
     PUBLISH_FORMATTER_API_CONTEXT,
     REVIEW_SYSTEM_PROMPT,
+    LlmResponseTruncatedError,
     _chat_completion_body,
     _extract_message_content,
     complete_issue_comment_markdown,
     complete_review,
     parse_review_json,
 )
+from app.services.llm_call_recorder import LlmAttemptStartContext
 
 
 @pytest.mark.asyncio
@@ -213,17 +217,74 @@ def test_chat_completion_body_legacy_uses_temperature():
     assert "reasoning_effort" not in body
 
 
-def test_extract_message_content_length_finish_reason():
-    with pytest.raises(ServiceUnavailableError) as exc:
+@pytest.mark.parametrize("content", ["", '{"findings":[]}'])
+def test_extract_message_content_length_finish_reason(content):
+    with pytest.raises(LlmResponseTruncatedError) as exc:
         _extract_message_content(
             {
                 "finish_reason": "length",
-                "message": {"content": "", "reasoning_content": "thoughts"},
+                "message": {"content": content, "reasoning_content": "thoughts"},
             },
             model="kimi-k2.7-code",
         )
-    assert exc.value.error_code == "llm_error"
-    assert "truncated" in exc.value.message
+    assert exc.value.error_code == "llm_truncated"
+
+
+@pytest.mark.asyncio
+async def test_review_records_truncation_usage_and_sends_recovery_budget(monkeypatch):
+    monkeypatch.setattr("app.integrations.moonshot_review.settings.revy_moonshot_max_completion_tokens", 32768)
+    response = httpx.Response(
+        200,
+        request=httpx.Request("POST", "https://example.com/chat/completions"),
+        json={
+            "model": "azure_ai/kimi-k2.7-code",
+            "choices": [{"finish_reason": "length", "message": {"content": ""}}],
+            "usage": {"prompt_tokens": 1024, "completion_tokens": 65536},
+        },
+    )
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post.return_value = response
+    attempt_id = uuid4()
+    recorder = LlmAttemptStartContext(
+        pipeline_run_id=uuid4(),
+        review_run_id=uuid4(),
+        index_job_id=None,
+        step_type=LlmCallStepType.review,
+        operation_name=LlmCallOperationName.chat,
+        attempt_no=1,
+        provider="rtu",
+        request_model="azure_ai/kimi-k2.7-code",
+    )
+
+    with (
+        patch("app.integrations.moonshot_review.try_start_attempt", AsyncMock(return_value=attempt_id)) as start,
+        patch("app.integrations.moonshot_review.try_fail_attempt", AsyncMock()) as fail,
+        patch("app.integrations.moonshot_review.try_complete_attempt", AsyncMock()) as complete,
+        pytest.raises(LlmResponseTruncatedError),
+    ):
+        await complete_review(
+            client,
+            profile="standard",
+            user_prompt="review",
+            model_id=recorder.request_model,
+            api_url=str(response.request.url),
+            api_key="test-key",
+            timeout_seconds=60,
+            recorder=recorder,
+            recover_truncation=True,
+        )
+
+    assert client.post.call_args.kwargs["json"]["max_completion_tokens"] == 65536
+    start.assert_awaited_once_with(recorder)
+    fail.assert_awaited_once()
+    complete.assert_not_awaited()
+    assert fail.await_args.args == (attempt_id,)
+    context = fail.await_args.kwargs["context"]
+    assert context.failure_class == GitHubReviewRunFailureClass.truncated
+    assert context.finish_reason == "length"
+    assert context.http_status == 200
+    assert (context.input_tokens, context.output_tokens) == (1024, 65536)
+    assert context.response_text is None
 
 
 def test_review_system_prompt_appends_publish_formatter_api_block():

@@ -134,7 +134,7 @@ async def test_list_github_installations_returns_cursor_page():
 
 
 @pytest.mark.asyncio
-async def test_bind_github_installation_inserts_unverified_and_enqueues():
+async def test_bind_github_installation_inserts_unverified():
     workspace_id = uuid.uuid4()
     session = AsyncMock()
     workspace = MagicMock()
@@ -142,18 +142,14 @@ async def test_bind_github_installation_inserts_unverified_and_enqueues():
     session.add = MagicMock()
     session.flush = AsyncMock()
 
-    with patch(
-        "app.services.github_installations.workspace_has_feature",
-        return_value=True,
-    ):
-        row = await bind_github_installation(
-            session,
-            workspace_id=workspace_id,
-            github_installation_id=12345,
-            account_login="acme-corp",
-            account_type=GitHubAccountType.organization,
-            account_id=99,
-        )
+    row = await bind_github_installation(
+        session,
+        workspace_id=workspace_id,
+        github_installation_id=12345,
+        account_login="acme-corp",
+        account_type=GitHubAccountType.organization,
+        account_id=99,
+    )
 
     session.add.assert_called_once()
     assert row.verified_at is None
@@ -176,18 +172,14 @@ async def test_bind_github_installation_same_workspace_is_idempotent():
     session.scalar = AsyncMock(side_effect=[MagicMock(), existing])
     session.flush = AsyncMock()
 
-    with patch(
-        "app.services.github_installations.workspace_has_feature",
-        return_value=True,
-    ):
-        row = await bind_github_installation(
-            session,
-            workspace_id=workspace_id,
-            github_installation_id=12345,
-            account_login="new-login",
-            account_type=GitHubAccountType.organization,
-            account_id=99,
-        )
+    row = await bind_github_installation(
+        session,
+        workspace_id=workspace_id,
+        github_installation_id=12345,
+        account_login="new-login",
+        account_type=GitHubAccountType.organization,
+        account_id=99,
+    )
 
     assert row is existing
     assert row.account_login == "new-login"
@@ -207,19 +199,15 @@ async def test_bind_github_installation_other_workspace_conflicts():
     session = AsyncMock()
     session.scalar = AsyncMock(side_effect=[MagicMock(), existing])
 
-    with patch(
-        "app.services.github_installations.workspace_has_feature",
-        return_value=True,
-    ):
-        with pytest.raises(ConflictError, match="linked to another workspace"):
-            await bind_github_installation(
-                session,
-                workspace_id=workspace_id,
-                github_installation_id=12345,
-                account_login="acme-corp",
-                account_type=GitHubAccountType.organization,
-                account_id=99,
-            )
+    with pytest.raises(ConflictError, match="linked to another workspace"):
+        await bind_github_installation(
+            session,
+            workspace_id=workspace_id,
+            github_installation_id=12345,
+            account_login="acme-corp",
+            account_type=GitHubAccountType.organization,
+            account_id=99,
+        )
 
 
 def _unverified_row(workspace_id: uuid.UUID) -> GitHubInstallationORM:
