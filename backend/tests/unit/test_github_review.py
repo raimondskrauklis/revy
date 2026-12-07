@@ -15,11 +15,13 @@ from app.constants.enums import (
     GitHubIndexMode,
     GitHubPullRequestState,
     GitHubReviewJudgeStatus,
+    GitHubReviewRunFailureClass,
     GitHubReviewRunStatus,
     ReviewProfile,
 )
 from app.core.exceptions import ConflictError, ServiceUnavailableError, ValidationError
 from app.core.worker_retries import WorkerRetryableError
+from app.integrations.moonshot_review import LlmResponseTruncatedError
 from app.models.github_finding import GitHubFindingORM
 from app.models.github_index_job import GitHubIndexJobORM
 from app.models.github_review_run import GitHubReviewRunORM
@@ -72,6 +74,7 @@ async def test_create_review_run_index_required_raises():
     revision_id = uuid.uuid4()
     session = AsyncMock()
     session.scalar = AsyncMock(return_value=None)
+    session.get.return_value = MagicMock(review_run_limit=None)
 
     with patch("app.services.github_review.settings") as mock_settings:
         mock_settings.reviewer_llm_enabled.return_value = True
@@ -113,6 +116,7 @@ async def test_create_review_run_deep_profile_requires_full_index():
     )
     session = AsyncMock()
     session.scalar = AsyncMock(return_value=None)
+    session.get.return_value = MagicMock(review_run_limit=None)
 
     with patch("app.services.github_review.settings") as mock_settings:
         mock_settings.reviewer_llm_enabled.return_value = True
@@ -151,6 +155,7 @@ async def test_create_review_run_review_in_progress_raises():
     )
     session = AsyncMock()
     session.scalar = AsyncMock(return_value=uuid.uuid4())
+    session.get.return_value = MagicMock(review_run_limit=None)
 
     with patch("app.services.github_review.settings") as mock_settings:
         mock_settings.reviewer_llm_enabled.return_value = True
@@ -424,8 +429,10 @@ async def test_run_review_run_invalid_json_marks_failed():
     assert result.run.error_message is not None
 
 
+@pytest.mark.parametrize("truncations", [0, 1, 2])
 @pytest.mark.asyncio
-async def test_run_review_run_happy_path_persists_findings():
+async def test_run_review_run_happy_path_persists_findings(truncations, monkeypatch):
+    monkeypatch.setattr(github_review.settings, "revy_moonshot_max_completion_tokens", 32768)
     review_run_id = uuid.uuid4()
     workspace_id = uuid.uuid4()
     revision_id = uuid.uuid4()
@@ -501,16 +508,28 @@ async def test_run_review_run_happy_path_persists_findings():
         ):
             with patch(
                 "app.services.github_review.resolve_model",
-                AsyncMock(return_value=ModelRef(provider="moonshot", model_id="kimi-k2.7-code")),
+                AsyncMock(return_value=ModelRef(provider="rtu", model_id="azure_ai/kimi-k2.7-code")),
             ):
                 with patch(
                     "app.services.github_review._call_llm",
-                    AsyncMock(return_value=llm_payload),
-                ):
+                    AsyncMock(side_effect=[LlmResponseTruncatedError() for _ in range(truncations)] + [llm_payload]),
+                ) as call_llm:
                     result = await github_review.run_review_run(session, review_run_id=review_run_id)
 
-    assert result.run.status == GitHubReviewRunStatus.completed
-    assert session.add.call_count == 1
+    assert call_llm.await_count == (2 if truncations else 1)
+    assert call_llm.await_args_list[0].kwargs["recover_truncation"] is False
+    if truncations:
+        initial, retry = (call.kwargs for call in call_llm.await_args_list)
+        assert retry["recover_truncation"] is True
+        assert retry["prompt"] == initial["prompt"]
+        assert 60 <= retry["timeout_seconds"] <= github_review.settings.revy_revision_llm_http_timeout_seconds("standard")
+    if truncations == 2:
+        assert result.run.status == GitHubReviewRunStatus.failed
+        assert result.run.failure_class == GitHubReviewRunFailureClass.truncated
+        session.add.assert_not_called()
+    else:
+        assert result.run.status == GitHubReviewRunStatus.completed
+        assert session.add.call_count == 1
 
 
 @pytest.mark.asyncio

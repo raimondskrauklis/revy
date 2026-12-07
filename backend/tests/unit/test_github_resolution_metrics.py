@@ -378,8 +378,9 @@ async def test_apply_resolution_status_for_synchronize_stamps_compare_failed():
     assert group.closure_blocked_reason == "compare_failed"
 
 
+@pytest.mark.parametrize("renamed", [False, True])
 @pytest.mark.asyncio
-async def test_apply_resolution_status_for_synchronize_stamps_addressed_on_file_deletion():
+async def test_apply_resolution_status_for_synchronize_handles_removed_and_renamed_paths(renamed):
     pull_request_id = uuid.uuid4()
     prior_revision_id = uuid.uuid4()
     new_revision_id = uuid.uuid4()
@@ -448,10 +449,9 @@ async def test_apply_resolution_status_for_synchronize_stamps_addressed_on_file_
                     "removed_paths": frozenset(
                         {"backend/tests/fixtures/fr_dogfood/probe_module.py"}
                     ),
-                    "deleted_paths": frozenset(
-                        {"backend/tests/fixtures/fr_dogfood/probe_module.py"}
-                    ),
-                    "renamed_from_paths": frozenset(),
+                    "deleted_paths": frozenset() if renamed else frozenset({group.file_path}),
+                    "renamed_from_paths": frozenset({group.file_path}) if renamed else frozenset(),
+                    "renamed_paths": {group.file_path: "backend/moved.py"} if renamed else {},
                 },
             )()
         ),
@@ -475,7 +475,9 @@ async def test_apply_resolution_status_for_synchronize_stamps_addressed_on_file_
                 )
 
     assert updated == 1
-    assert group.resolution_status == ResolutionStatus.addressed
+    assert group.resolution_status == (ResolutionStatus.still_open if renamed else ResolutionStatus.addressed)
+    assert group.file_path == ("backend/moved.py" if renamed else "backend/tests/fixtures/fr_dogfood/probe_module.py")
+    assert group.fingerprint == "fp"
     assert group.closure_blocked_reason is None
 
 
@@ -1600,7 +1602,7 @@ def test_build_resolution_pass_manifest_excludes_hygiene_from_rate():
         message="M",
         file_path="app/gone.py",
         last_seen_revision_id=aged_prior_id,
-        resolution_method=ResolutionMethod.absent_and_addressed,
+        resolution_method=ResolutionMethod.path_removed,
         resolved_at_revision_id=current_revision_id,
     )
 
@@ -1674,7 +1676,7 @@ def test_build_resolution_pass_manifest_hygiene_count_outside_stamp_cohort():
         message="M",
         file_path="app/gone.py",
         last_seen_revision_id=aged_prior_id,
-        resolution_method=ResolutionMethod.absent_and_addressed,
+        resolution_method=ResolutionMethod.path_removed,
         resolved_at_revision_id=current_revision_id,
     )
 

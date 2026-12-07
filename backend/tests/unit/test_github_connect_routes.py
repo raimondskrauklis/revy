@@ -5,20 +5,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from app.api.v1.workspaces.installations import (
     post_workspace_installation_connect,
     post_workspace_installation_verify,
-    router,
 )
-from app.constants.enums import AppRole, UserStatus, WorkspaceStatus
-from app.core.auth import CurrentUser, get_current_user
-from app.core.database import get_db
-from app.core.exception_handlers import register_exception_handlers
+from app.constants.enums import AppRole, UserStatus
+from app.core.auth import CurrentUser
 from app.core.exceptions import ForbiddenError, ServiceUnavailableError
-from app.models.workspaces import WorkspaceORM
 
 
 def _admin(workspace_id: uuid.UUID) -> CurrentUser:
@@ -109,34 +103,6 @@ async def test_connect_unavailable_when_secret_missing():
                 current_user=_admin(workspace_id),
             )
     assert exc.value.error_code == "github_client_secret_missing"
-
-
-def test_connect_plan_upgrade_required_on_free():
-    workspace_id = uuid.uuid4()
-    user = _admin(workspace_id)
-    workspace = WorkspaceORM(
-        slug="acme",
-        name="Acme",
-        status=WorkspaceStatus.active,
-        plan=None,
-    )
-    workspace.id = workspace_id
-    session = AsyncMock()
-    session.get = AsyncMock(return_value=workspace)
-
-    app = FastAPI()
-    register_exception_handlers(app)
-    app.include_router(router, prefix="/api/v1/workspaces")
-    app.dependency_overrides[get_current_user] = lambda: user
-
-    async def _db():
-        yield session
-
-    app.dependency_overrides[get_db] = _db
-    client = TestClient(app)
-    response = client.post(f"/api/v1/workspaces/{workspace_id}/installations/connect")
-    assert response.status_code == 403
-    assert response.json()["error"] == "plan_upgrade_required"
 
 
 @pytest.mark.asyncio

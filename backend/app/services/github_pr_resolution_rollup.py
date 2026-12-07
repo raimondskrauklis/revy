@@ -41,6 +41,8 @@ class FilterSnapshot(TypedDict):
     collapsed_hidden: int
     orphan_never_inlined_hidden: int
     compare_failed_hidden: int
+    addressed_pending_hidden: int
+    other_hidden: int
 
 
 class ResolvedByMethod(TypedDict):
@@ -65,6 +67,7 @@ class PrResolutionRollupManifest(TypedDict, total=False):
     resolved_count: int
     resolved_by_method: ResolvedByMethod
     still_open_display: int
+    still_open_total: int
     still_open_generation: int
     still_open_prior: int
     lifetime_resolution_rate_pct: float | None
@@ -75,52 +78,6 @@ class PrResolutionRollupManifest(TypedDict, total=False):
 
 def _active_groups(groups: list[GitHubFindingGroupORM]) -> list[GitHubFindingGroupORM]:
     return [group for group in groups if group.state == GitHubFindingGroupState.active]
-
-
-def _is_lifetime_path_removed_resolution(
-    group: GitHubFindingGroupORM,
-    *,
-    prior_revision_ids_by_resolve_revision: dict[UUID, frozenset[UUID]],
-) -> bool:
-    """Hygiene path-removed closure at resolve revision (pairing prior only).
-
-    Mirrors ``_is_hygiene_path_removed_closure`` in ``github_resolution_metrics``:
-    last_seen must predate the immediately preceding revision, not merely any
-    earlier revision in PR history.
-    """
-    resolved_at_revision_id = group.resolved_at_revision_id
-    if resolved_at_revision_id is None:
-        return False
-    prior_revision_ids = prior_revision_ids_by_resolve_revision.get(
-        resolved_at_revision_id,
-        frozenset(),
-    )
-    return (
-        group.state == GitHubFindingGroupState.resolved
-        and group.resolution_method == ResolutionMethod.absent_and_addressed
-        and group.last_seen_revision_id is not None
-        and group.last_seen_revision_id != resolved_at_revision_id
-        and prior_revision_ids
-        and group.last_seen_revision_id not in prior_revision_ids
-    )
-
-
-def build_prior_revision_ids_by_resolve_revision(
-    revisions: list[GitHubPullRequestRevisionORM],
-) -> dict[UUID, frozenset[UUID]]:
-    """Map each revision to its immediately preceding revision (hygiene pairing).
-
-    Used for lifetime ``path_removed`` bucketing — same single-step prior set as
-    push-pair hygiene closure in ``github_resolution_metrics``.
-    """
-    ordered = sorted(revisions, key=lambda revision: revision.revision_number)
-    prior_by_revision: dict[UUID, frozenset[UUID]] = {}
-    for index, revision in enumerate(ordered):
-        if index == 0:
-            prior_by_revision[revision.id] = frozenset()
-        else:
-            prior_by_revision[revision.id] = frozenset({ordered[index - 1].id})
-    return prior_by_revision
 
 
 def _empty_resolved_by_method() -> ResolvedByMethod:
@@ -135,21 +92,15 @@ def _empty_resolved_by_method() -> ResolvedByMethod:
 
 def build_resolved_by_method(
     all_pr_groups: list[GitHubFindingGroupORM],
-    *,
-    prior_revision_ids_by_resolve_revision: dict[UUID, frozenset[UUID]],
 ) -> ResolvedByMethod:
     counts = _empty_resolved_by_method()
     for group in all_pr_groups:
         if group.state != GitHubFindingGroupState.resolved:
             continue
-        if _is_lifetime_path_removed_resolution(
-            group,
-            prior_revision_ids_by_resolve_revision=prior_revision_ids_by_resolve_revision,
-        ):
-            counts["path_removed"] += 1
-            continue
         method = group.resolution_method
-        if method == ResolutionMethod.absent_and_addressed:
+        if method == ResolutionMethod.path_removed:
+            counts["path_removed"] += 1
+        elif method == ResolutionMethod.absent_and_addressed:
             counts["absent_and_addressed"] += 1
         elif method == ResolutionMethod.judge_dismissed:
             counts["judge_dismissed"] += 1
@@ -185,10 +136,15 @@ def compute_filter_snapshot(
     collapsed_hidden = 0
     orphan_hidden = 0
     compare_failed_hidden = 0
+    addressed_pending_hidden = 0
+    other_hidden = 0
 
-    for group in raw_active:
+    for group in _active_groups(raw_pr_active_groups):
         identity = group_identity_key(group)
         if identity in filtered_ids:
+            continue
+        if group.resolution_status == ResolutionStatus.addressed:
+            addressed_pending_hidden += 1
             continue
         if (
             identity in collapsed_fingerprints
@@ -209,12 +165,16 @@ def compute_filter_snapshot(
             HEAD_CHECK_FAILED_REASON,
         ):
             compare_failed_hidden += 1
+        else:
+            other_hidden += 1
 
     return {
         "raw_active_before_filters": len(raw_active),
         "collapsed_hidden": collapsed_hidden,
         "orphan_never_inlined_hidden": orphan_hidden,
         "compare_failed_hidden": compare_failed_hidden,
+        "addressed_pending_hidden": addressed_pending_hidden,
+        "other_hidden": other_hidden,
     }
 
 
@@ -227,7 +187,6 @@ def build_pr_resolution_rollup(
     raw_pr_active_groups: list[GitHubFindingGroupORM],
     publishable_fingerprints: set[str],
     collapsed_fingerprints: set[str],
-    prior_revision_ids_by_resolve_revision: dict[UUID, frozenset[UUID]],
 ) -> PrResolutionRollupManifest:
     """Build manifest v1 from filtered publish ctx and full PR group history."""
     non_superseded = [
@@ -239,6 +198,7 @@ def build_pr_resolution_rollup(
     )
     verdict = verdict_groups(ctx)
     still_open_display = len(_active_groups(verdict))
+    still_open_total = raised_count - resolved_count
     still_open_generation = len(_active_groups(ctx.groups))
     still_open_prior = display_still_open_prior_count(ctx)
     denominator = resolved_count + still_open_display
@@ -271,11 +231,9 @@ def build_pr_resolution_rollup(
         "review_count": review_count,
         "raised_count": raised_count,
         "resolved_count": resolved_count,
-        "resolved_by_method": build_resolved_by_method(
-            non_superseded,
-            prior_revision_ids_by_resolve_revision=prior_revision_ids_by_resolve_revision,
-        ),
+        "resolved_by_method": build_resolved_by_method(non_superseded),
         "still_open_display": still_open_display,
+        "still_open_total": still_open_total,
         "still_open_generation": still_open_generation,
         "still_open_prior": still_open_prior,
         "lifetime_resolution_rate_pct": lifetime_rate,
@@ -286,21 +244,6 @@ def build_pr_resolution_rollup(
         },
         "lifetime_disclosure": lifetime_disclosure,
     }
-
-
-async def load_prior_revision_ids_by_resolve_revision(
-    session: AsyncSession,
-    *,
-    pull_request_id: UUID,
-) -> dict[UUID, frozenset[UUID]]:
-    revisions = list(
-        await session.scalars(
-            select(GitHubPullRequestRevisionORM).where(
-                GitHubPullRequestRevisionORM.pull_request_id == pull_request_id,
-            )
-        )
-    )
-    return build_prior_revision_ids_by_resolve_revision(revisions)
 
 
 async def count_completed_publish_jobs(

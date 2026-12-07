@@ -44,18 +44,18 @@ PLATFORM_MODEL_DEFAULTS: dict[ModelRole, ModelCatalogEntry] = {
     ),
     ModelRole.reviewer_deep: ModelCatalogEntry(
         provider="rtu",
-        model_id="azure_ai/claude-fable-5-1",
-        display_name="Claude Fable 5.1 (RTU)",
+        model_id="azure_ai/claude-opus-5-5",
+        display_name="Claude Opus 5.5 (RTU)",
     ),
     ModelRole.reviewer_critical: ModelCatalogEntry(
         provider="rtu",
-        model_id="azure_ai/claude-fable-5-1",
-        display_name="Claude Fable 5.1 (RTU)",
+        model_id="azure_ai/claude-opus-5-5",
+        display_name="Claude Opus 5.5 (RTU)",
     ),
     ModelRole.judge: ModelCatalogEntry(
         provider="rtu",
-        model_id="azure_ai/claude-opus-5",
-        display_name="Claude Opus 5 (RTU)",
+        model_id="azure_ai/claude-opus-5-5",
+        display_name="Claude Opus 5.5 (RTU)",
     ),
 }
 

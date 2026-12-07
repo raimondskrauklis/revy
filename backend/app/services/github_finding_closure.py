@@ -326,7 +326,10 @@ async def apply_pass2_closure_for_review_run(
             closure_blocked_reason=group.closure_blocked_reason,
         ):
             continue
-        fields = closure_fields_for_absent_and_addressed(resolved_at_revision_id=revision.id)
+        fields = closure_fields_for_absent_and_addressed(
+            resolved_at_revision_id=revision.id,
+            path_gone=file_key[0] in path_gone_paths,
+        )
         for key, value in fields.items():
             setattr(group, key, value)
         closed += 1

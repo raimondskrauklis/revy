@@ -152,7 +152,7 @@ def _publish_formatter_defaults(request):
                                         yield
 
 
-def test_compute_check_conclusion_neutral_on_critical():
+def test_compute_check_conclusion_failure_on_critical():
     group = GitHubFindingGroupORM(
         workspace_id=uuid.uuid4(),
         pull_request_id=uuid.uuid4(),
@@ -165,10 +165,10 @@ def test_compute_check_conclusion_neutral_on_critical():
         file_path="a.py",
         last_seen_revision_id=uuid.uuid4(),
     )
-    assert github_publish.compute_check_conclusion([group]) == "neutral"
+    assert github_publish.compute_check_conclusion([group]) == "failure"
 
 
-def test_compute_check_conclusion_neutral_on_warnings_only():
+def test_compute_check_conclusion_failure_on_warnings_only():
     group = GitHubFindingGroupORM(
         workspace_id=uuid.uuid4(),
         pull_request_id=uuid.uuid4(),
@@ -181,7 +181,7 @@ def test_compute_check_conclusion_neutral_on_warnings_only():
         file_path="a.py",
         last_seen_revision_id=uuid.uuid4(),
     )
-    assert github_publish.compute_check_conclusion([group]) == "neutral"
+    assert github_publish.compute_check_conclusion([group]) == "failure"
 
 
 def test_build_summary_markdown_counts_active_findings_only():

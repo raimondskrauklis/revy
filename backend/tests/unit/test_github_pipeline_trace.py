@@ -32,6 +32,7 @@ from app.models.github_repository import GitHubRepositoryORM
 from app.models.github_review_run import GitHubReviewRunORM
 from app.services.github_pipeline_trace import (
     ensure_pipeline_run_for_index_job,
+    finalize_pipeline_github_check_failure,
     finalize_pipeline_github_check_neutral,
     get_pipeline_trace_for_review_run,
     get_resolution_metrics_for_review_run,
@@ -381,6 +382,38 @@ async def test_finalize_pipeline_github_check_neutral_updates_check():
     update_mock.assert_awaited_once()
     assert update_mock.await_args.kwargs["conclusion"] == "neutral"
     assert update_mock.await_args.kwargs["check_run_id"] == 42
+
+
+@pytest.mark.parametrize("current_sha", ["failed-head", "newer-head"])
+@pytest.mark.asyncio
+async def test_failed_review_marks_prior_comment_stale_only_for_current_head(current_sha):
+    pipeline_id = uuid.uuid4()
+    session = AsyncMock()
+    session.get.side_effect = [MagicMock(), MagicMock()]
+    session.execute.return_value.first = MagicMock(
+        return_value=MagicMock(head_sha="reviewed-head", github_comment_id=42)
+    )
+    session.scalar.return_value = current_sha
+    module = "app.services.github_pipeline_trace"
+    with (
+        patch(f"{module}.settings", MagicMock(github_api_enabled=True)),
+        patch(f"{module}._finalize_pipeline_github_check", AsyncMock()) as finalize,
+        patch(f"{module}._pipeline_check_repo_context", AsyncMock(return_value=(1, "owner", "repo", "failed-head", 1))),
+        patch(f"{module}.github_api.update_issue_comment", AsyncMock()) as update,
+    ):
+        await finalize_pipeline_github_check_failure(
+            session,
+            pipeline_run_id=pipeline_id,
+            summary="Review model response truncated",
+            mark_prior_review_stale=True,
+        )
+    assert finalize.await_args.kwargs["conclusion"] == "failure"
+    if current_sha == "failed-head":
+        update.assert_awaited_once()
+        body = update.await_args.kwargs["body"]
+        assert "stale" in body and "`failed-head`" in body and "`reviewed-head`" in body
+    else:
+        update.assert_not_awaited()
 
 
 @pytest.mark.asyncio

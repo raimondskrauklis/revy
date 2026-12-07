@@ -1000,10 +1000,18 @@ async def _call_llm(
     profile: str,
     prompt: str,
     recorder: LlmAttemptStartContext | None = None,
+    recover_truncation: bool = False,
+    timeout_seconds: float | None = None,
 ) -> str:
-    http_timeout = float(settings.revy_revision_llm_http_timeout_seconds(profile))
+    http_timeout = (
+        timeout_seconds
+        if timeout_seconds is not None
+        else float(settings.revy_revision_llm_http_timeout_seconds(profile))
+    )
+    # OpenAI-compatible calls record their own response metadata in the client.
+    client_records_attempt = model_ref.provider.strip().lower() in {"moonshot", "rtu"}
     attempt_id = None
-    if recorder is not None:
+    if recorder is not None and not client_records_attempt:
         attempt_id = await start_attempt(recorder)
     started = time.monotonic()
     try:
@@ -1014,6 +1022,8 @@ async def _call_llm(
                 profile=profile,
                 user_prompt=prompt,
                 timeout_seconds=http_timeout,
+                recorder=recorder if client_records_attempt else None,
+                recover_truncation=recover_truncation,
             )
     except httpx.TimeoutException as exc:
         if attempt_id is not None:
@@ -1047,6 +1057,7 @@ async def _call_llm(
 
 
 async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> ReviewRunOutcome:
+    run_started_at = time.monotonic()
     run = await session.get(GitHubReviewRunORM, review_run_id)
     if run is None:
         raise NotFoundError("Review run not found")
@@ -1179,8 +1190,11 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
         review_duration_ms = 0
         raw_json: str | None = None
         parse_exc: ValueError | None = None
+        profile = _review_profile_str(run.profile)
+        recovery_timeout: float | None = None
+        review_started_at = time.monotonic()
         for attempt in range(2):
-            if attempt > 0:
+            if parse_exc is not None:
                 logger.warning(
                     "github_review_json_parse_retry",
                     extra={
@@ -1202,12 +1216,33 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
                     provider=model_ref.provider,
                     request_model=model_ref.model_id,
                 )
-            raw_json = await _call_llm(
-                model_ref=model_ref,
-                profile=_review_profile_str(run.profile),
-                prompt=prompt,
-                recorder=recorder,
-            )
+            try:
+                raw_json = await _call_llm(
+                    model_ref=model_ref,
+                    profile=profile,
+                    prompt=prompt,
+                    recorder=recorder,
+                    recover_truncation=recovery_timeout is not None,
+                    timeout_seconds=recovery_timeout,
+                )
+            except moonshot_review.LlmResponseTruncatedError:
+                review_duration_ms += int((time.monotonic() - attempt_started) * 1000)
+                if (
+                    attempt != 0
+                    or model_ref.provider != "rtu"
+                    or not moonshot_review.can_retry_with_larger_budget(model_ref.model_id)
+                ):
+                    raise
+                recovery_timeout = settings.revy_revision_llm_http_timeout_seconds(profile) - (
+                    time.monotonic() - run_started_at
+                )
+                if recovery_timeout < 60:
+                    raise
+                logger.warning(
+                    "github_review_retry_truncated_response",
+                    extra={"review_run_id": str(review_run_id), "model": model_ref.model_id},
+                )
+                continue
             review_duration_ms += int((time.monotonic() - attempt_started) * 1000)
             try:
                 raw_findings = moonshot_review.parse_review_json(raw_json)
@@ -1370,6 +1405,8 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
         )
         run.status = GitHubReviewRunStatus.failed
         run.error_message = str(exc)[:2000]
+        if isinstance(exc, moonshot_review.LlmResponseTruncatedError):
+            run.failure_class = GitHubReviewRunFailureClass.truncated
         await session.flush()
         if review_started_at is not None:
             review_duration_ms = int((time.monotonic() - review_started_at) * 1000)

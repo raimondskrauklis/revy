@@ -67,6 +67,25 @@ def _ctx(
     )
 
 
+def test_lifetime_reconciles_generation_only_and_hidden_active_findings():
+    generation = _group(severity=FindingSeverity.info)
+    pending = _group(resolution_status=ResolutionStatus.addressed)
+    removed = _group(state=GitHubFindingGroupState.resolved, resolution_method=ResolutionMethod.path_removed)
+    ctx = _ctx([generation], pr_active_groups=[])
+    rollup = build_pr_resolution_rollup(
+        ctx,
+        [generation, pending, removed],
+        review_count=2,
+        computed_at_revision_id=uuid.uuid4(),
+        raw_pr_active_groups=[generation, pending],
+        publishable_fingerprints={str(generation.id)},
+        collapsed_fingerprints=set(),
+    )
+    assert rollup["raised_count"] == rollup["resolved_count"] + rollup["still_open_total"] == 3
+    assert rollup["still_open_total"] == rollup["still_open_display"] + rollup["filter_snapshot"]["addressed_pending_hidden"] == 2
+    assert verdict_groups(ctx) == [generation]
+
+
 def test_build_pr_resolution_rollup_revision_one():
     generation = _group(fingerprint="gen-1")
     ctx = _ctx([generation], pr_active_groups=[generation])
@@ -78,7 +97,6 @@ def test_build_pr_resolution_rollup_revision_one():
         raw_pr_active_groups=[generation],
         publishable_fingerprints={str(generation.id)},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
     assert rollup["schema_version"] == PR_RESOLUTION_ROLLUP_SCHEMA_VERSION
     assert rollup["raised_count"] == 1
@@ -102,7 +120,6 @@ def test_build_pr_resolution_rollup_legacy_pr_disclosure():
         raw_pr_active_groups=[prior, generation],
         publishable_fingerprints={str(generation.id)},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
     assert rollup["raised_count"] == 2
     assert rollup["lifetime_disclosure"] is not None
@@ -121,7 +138,6 @@ def test_still_open_display_matches_block_two_row_count():
         raw_pr_active_groups=filtered,
         publishable_fingerprints={str(generation.id)},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
     from app.services.github_publish_formatter import _active_groups
 
@@ -141,7 +157,6 @@ def test_still_open_prior_matches_display_still_open_prior_count():
         raw_pr_active_groups=filtered,
         publishable_fingerprints={str(generation.id)},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
     assert rollup["still_open_prior"] == display_still_open_prior_count(ctx)
 
@@ -164,7 +179,6 @@ def test_lifetime_resolution_rate_hand_count():
         raw_pr_active_groups=[active],
         publishable_fingerprints=set(),
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
     assert rollup["resolved_count"] == 1
     assert rollup["still_open_display"] == 1
@@ -178,7 +192,7 @@ def test_build_resolved_by_method_path_removed_bucket():
     path_removed = _group(
         fingerprint="path-removed",
         state=GitHubFindingGroupState.resolved,
-        resolution_method=ResolutionMethod.absent_and_addressed,
+        resolution_method=ResolutionMethod.path_removed,
         resolved_at_revision_id=current_revision_id,
         last_seen_revision_id=aged_revision_id,
     )
@@ -189,11 +203,7 @@ def test_build_resolved_by_method_path_removed_bucket():
         resolved_at_revision_id=current_revision_id,
         last_seen_revision_id=prior_revision_id,
     )
-    prior_map = {current_revision_id: frozenset({prior_revision_id})}
-    counts = build_resolved_by_method(
-        [path_removed, normal],
-        prior_revision_ids_by_resolve_revision=prior_map,
-    )
+    counts = build_resolved_by_method([path_removed, normal])
     assert counts["path_removed"] == 1
     assert counts["absent_and_addressed"] == 1
 
@@ -207,10 +217,7 @@ def test_build_resolved_by_method_skips_path_removed_on_first_revision():
         resolved_at_revision_id=first_revision_id,
         last_seen_revision_id=uuid.uuid4(),
     )
-    counts = build_resolved_by_method(
-        [group],
-        prior_revision_ids_by_resolve_revision={first_revision_id: frozenset()},
-    )
+    counts = build_resolved_by_method([group])
     assert counts["path_removed"] == 0
     assert counts["absent_and_addressed"] == 1
 
@@ -269,7 +276,6 @@ def test_post_collapse_rollup_matches_filtered_ctx():
         raw_pr_active_groups=raw_pr_active,
         publishable_fingerprints={str(generation.id)},
         collapsed_fingerprints={str(prior.id)},
-        prior_revision_ids_by_resolve_revision={},
     )
     actual = build_pr_resolution_rollup(
         filtered_ctx,
@@ -279,7 +285,6 @@ def test_post_collapse_rollup_matches_filtered_ctx():
         raw_pr_active_groups=raw_pr_active,
         publishable_fingerprints={str(generation.id)},
         collapsed_fingerprints={str(prior.id)},
-        prior_revision_ids_by_resolve_revision={},
     )
     assert actual["still_open_display"] == expected["still_open_display"] == 1
     assert actual["filter_snapshot"]["collapsed_hidden"] == 1
@@ -362,7 +367,6 @@ def test_p3_raised_does_not_shrink_on_rewrite():
         raw_pr_active_groups=[claim_1_retitled],
         publishable_fingerprints={str(claim_1_retitled.id)},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
 
     assert rollup["raised_count"] == 2
@@ -428,7 +432,6 @@ def test_p3_h2_resolved_psr_q15_identity():
         raw_pr_active_groups=[leftover_c, compare_blocked_d],
         publishable_fingerprints={str(leftover_c.id)},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
 
     raised = rollup["raised_count"]
@@ -481,7 +484,6 @@ def test_p3_historical_superseded_residual():
         raw_pr_active_groups=active,
         publishable_fingerprints={str(g.id) for g in active},
         collapsed_fingerprints=set(),
-        prior_revision_ids_by_resolve_revision={},
     )
 
     assert rollup["raised_count"] == 10

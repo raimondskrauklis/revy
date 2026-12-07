@@ -1115,6 +1115,7 @@ async def finalize_pipeline_github_check_failure(
     *,
     pipeline_run_id: UUID,
     summary: str,
+    mark_prior_review_stale: bool = False,
 ) -> None:
     await _finalize_pipeline_github_check(
         session,
@@ -1122,6 +1123,66 @@ async def finalize_pipeline_github_check_failure(
         summary=summary,
         conclusion="failure",
     )
+    if mark_prior_review_stale and settings.github_api_enabled:
+        await _mark_prior_review_comment_stale(session, pipeline_run_id=pipeline_run_id)
+
+
+async def _mark_prior_review_comment_stale(
+    session: AsyncSession, *, pipeline_run_id: UUID
+) -> None:
+    pipeline_run = await session.get(GitHubPipelineRunORM, pipeline_run_id)
+    if pipeline_run is None:
+        return
+    repo_context = await _pipeline_check_repo_context(session, pipeline_run=pipeline_run)
+    if repo_context is None:
+        return
+    installation_id, owner, repo, failed_sha, _ = repo_context
+    failed_revision = await session.get(GitHubPullRequestRevisionORM, pipeline_run.revision_id)
+    if failed_revision is None:
+        return
+    latest_publish = (
+        await session.execute(
+            select(GitHubPublishJobORM.github_comment_id, GitHubPublishJobORM.head_sha)
+            .join(
+                GitHubPullRequestRevisionORM,
+                GitHubPublishJobORM.revision_id == GitHubPullRequestRevisionORM.id,
+            )
+            .where(
+                GitHubPullRequestRevisionORM.pull_request_id == failed_revision.pull_request_id,
+                GitHubPublishJobORM.github_comment_id.is_not(None),
+                GitHubPublishJobORM.status == GitHubPublishJobStatus.completed,
+            )
+            .order_by(GitHubPullRequestRevisionORM.revision_number.desc(), GitHubPublishJobORM.created_at.desc())
+            .limit(1)
+        )
+    ).first()
+    if latest_publish is None or latest_publish.head_sha == failed_sha:
+        return
+    current_sha = await session.scalar(
+        select(GitHubPullRequestORM.head_sha).where(GitHubPullRequestORM.id == failed_revision.pull_request_id)
+    )
+    if current_sha != failed_sha:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            await github_api.update_issue_comment(
+                client,
+                github_installation_id=installation_id,
+                owner=owner,
+                repo=repo,
+                comment_id=latest_publish.github_comment_id,
+                body=(
+                    "## Revy code review — stale\n\n"
+                    f"Review of current head `{failed_sha}` did not complete: the model response was truncated.\n\n"
+                    f"The previous review was for `{latest_publish.head_sha}`. "
+                    "No findings or merge recommendation were published for the current head."
+                ),
+            )
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "pipeline_stale_review_comment_update_failed",
+            extra={"pipeline_run_id": str(pipeline_run_id), "error": str(exc)},
+        )
 
 
 async def finalize_pipeline_github_check_neutral(

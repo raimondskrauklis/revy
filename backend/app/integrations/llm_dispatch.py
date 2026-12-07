@@ -8,6 +8,7 @@ from app.constants.model_registry import SUPPORTED_JUDGE_PROVIDERS
 from app.core.config import settings
 from app.core.exceptions import ServiceUnavailableError
 from app.integrations import anthropic_review, bedrock_review, moonshot_review
+from app.services.llm_call_recorder import LlmAttemptStartContext
 from app.services.model_policy import ModelRef
 
 
@@ -18,6 +19,8 @@ async def call_review_llm(
     profile: str,
     user_prompt: str,
     timeout_seconds: float,
+    recorder: LlmAttemptStartContext | None = None,
+    recover_truncation: bool = False,
 ) -> str:
     provider = model_ref.provider.strip().lower()
     if provider == "anthropic":
@@ -41,6 +44,8 @@ async def call_review_llm(
             timeout_seconds=timeout_seconds,
             api_url=api_url,
             api_key=api_key,
+            recorder=recorder,
+            recover_truncation=recover_truncation,
         )
     if provider == "bedrock":
         return await bedrock_review.complete_review(

@@ -65,7 +65,6 @@ from app.services.github_pipeline_trace import (
 )
 from app.services.github_pr_resolution_rollup import (
     build_pr_resolution_rollup,
-    load_prior_revision_ids_by_resolve_revision,
     review_count_for_in_flight_publish,
 )
 from app.services.github_publish_formatter import (
@@ -74,8 +73,10 @@ from app.services.github_publish_formatter import (
     apply_publish_summary_thread_collapse,
     apply_rollup_to_publish_surfaces,
     build_publish_format_result_async,
+    compute_check_conclusion,
     filter_pr_active_groups_for_summary,
     group_identity_key,
+    verdict_groups,
 )
 from app.services.github_suggestion import is_publishable_suggestion
 
@@ -443,14 +444,6 @@ async def resolve_publish_job_id_for_review_run(
     if existing is None:
         return None, False
     return existing, False
-
-
-def compute_check_conclusion(groups: list[GitHubFindingGroupORM]) -> str:
-    """GitHub check conclusion — advisory like Greptile; CI owns merge gates."""
-    active = [g for g in groups if g.state == GitHubFindingGroupState.active]
-    if not active:
-        return "success"
-    return "neutral"
 
 
 def _revy_ui_link(pull_request_id: UUID) -> str:
@@ -1490,10 +1483,6 @@ async def _build_pr_resolution_rollup_manifest(
         session,
         pull_request_id=pull_request_id,
     )
-    prior_revision_ids_by_resolve_revision = await load_prior_revision_ids_by_resolve_revision(
-        session,
-        pull_request_id=pull_request_id,
-    )
     return build_pr_resolution_rollup(
         ctx,
         all_pr_groups,
@@ -1502,7 +1491,6 @@ async def _build_pr_resolution_rollup_manifest(
         raw_pr_active_groups=raw_pr_active_groups,
         publishable_fingerprints=publishable_fingerprints,
         collapsed_fingerprints=collapsed_fingerprints,
-        prior_revision_ids_by_resolve_revision=prior_revision_ids_by_resolve_revision,
     )
 
 
@@ -1600,7 +1588,10 @@ async def _close_active_groups_for_fingerprints(
             closure_blocked_reason=group.closure_blocked_reason,
         ):
             continue
-        fields = closure_fields_for_absent_and_addressed(resolved_at_revision_id=revision_id)
+        fields = closure_fields_for_absent_and_addressed(
+            resolved_at_revision_id=revision_id,
+            path_gone=file_key[0] in absent_paths,
+        )
         for key, value in fields.items():
             setattr(group, key, value)
         closed += 1
@@ -1674,7 +1665,6 @@ async def _build_publish_surface(
         generation_fingerprints=generation_fingerprints,
         ever_inlined_fingerprints=set(ever_inlined),
     )
-    conclusion = compute_check_conclusion(groups)
     index_job = await get_latest_completed_index_job(
         session,
         workspace_id=job.workspace_id,
@@ -1793,7 +1783,7 @@ async def _build_publish_surface(
     return PublishSurfaceBuild(
         check_summary=formatted.check_summary,
         issue_comment=formatted.issue_comment,
-        conclusion=conclusion,
+        conclusion=compute_check_conclusion(verdict_groups(format_ctx)),
         summary_json=summary_json,
         inline_threads=inline_threads,
         prior_v2_inline=prior_v2_inline,
@@ -1894,6 +1884,7 @@ async def _flush_publish_surface(
 
         issue_comment_body = build.issue_comment
         check_summary_body = build.check_summary
+        conclusion = build.conclusion
         effective_collapsed = build.prior_collapsed_fingerprints | collapsed_fingerprints
         collapsed_summary_json: dict[str, object] | None = None
         if build.format_ctx is not None and collapsed_fingerprints:
@@ -1943,6 +1934,7 @@ async def _flush_publish_surface(
                     build.format_ctx,
                     pr_active_groups=filtered_pr_active,
                 )
+            conclusion = compute_check_conclusion(verdict_groups(format_ctx_for_rollup))
             rollup_manifest = await _build_pr_resolution_rollup_manifest(
                 session,
                 ctx=format_ctx_for_rollup,
@@ -1992,7 +1984,7 @@ async def _flush_publish_surface(
                 owner=build.owner,
                 repo=build.repo_name,
                 check_run_id=job.github_check_run_id,
-                conclusion=build.conclusion,
+                conclusion=conclusion,
                 summary=check_summary_body,
                 auth_headers=auth_headers,
             )
@@ -2005,7 +1997,7 @@ async def _flush_publish_surface(
                 owner=build.owner,
                 repo=build.repo_name,
                 check_run_id=build.existing_github_check_run_id,
-                conclusion=build.conclusion,
+                conclusion=conclusion,
                 summary=check_summary_body,
                 auth_headers=auth_headers,
             )
@@ -2018,7 +2010,7 @@ async def _flush_publish_surface(
                 repo=build.repo_name,
                 head_sha=job.head_sha,
                 external_id=build.external_id,
-                conclusion=build.conclusion,
+                conclusion=conclusion,
                 summary=check_summary_body,
                 auth_headers=auth_headers,
             )

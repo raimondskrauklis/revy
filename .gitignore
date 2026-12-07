@@ -218,6 +218,7 @@ __marimo__/
 # OS / junk
 .DS_Store
 /internal-docs/
+/grok_bot/
 /milestone/
 /misc/
 /my-commands.md
