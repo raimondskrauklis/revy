@@ -127,12 +127,7 @@ def compute_filter_snapshot(
     already surfaced as addressed, not hidden by collapse/orphan/compare filters).
     """
     filtered_ids = {group_identity_key(group) for group in filtered_groups}
-    raw_active = [
-        group
-        for group in raw_pr_active_groups
-        if group.state == GitHubFindingGroupState.active
-        and group.resolution_status != ResolutionStatus.addressed
-    ]
+    raw_active_before_filters = 0
     collapsed_hidden = 0
     orphan_hidden = 0
     compare_failed_hidden = 0
@@ -141,10 +136,12 @@ def compute_filter_snapshot(
 
     for group in _active_groups(raw_pr_active_groups):
         identity = group_identity_key(group)
-        if identity in filtered_ids:
-            continue
         if group.resolution_status == ResolutionStatus.addressed:
-            addressed_pending_hidden += 1
+            if identity not in filtered_ids:
+                addressed_pending_hidden += 1
+            continue
+        raw_active_before_filters += 1
+        if identity in filtered_ids:
             continue
         if (
             identity in collapsed_fingerprints
@@ -169,7 +166,7 @@ def compute_filter_snapshot(
             other_hidden += 1
 
     return {
-        "raw_active_before_filters": len(raw_active),
+        "raw_active_before_filters": raw_active_before_filters,
         "collapsed_hidden": collapsed_hidden,
         "orphan_never_inlined_hidden": orphan_hidden,
         "compare_failed_hidden": compare_failed_hidden,

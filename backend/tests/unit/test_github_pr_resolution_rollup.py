@@ -225,7 +225,9 @@ def test_build_resolved_by_method_skips_path_removed_on_first_revision():
 def test_compute_filter_snapshot_collapsed_hidden():
     collapsed = _group(fingerprint="collapsed-fp")
     generation = _group(fingerprint="gen-1")
-    raw = [collapsed, generation]
+    addressed = _group(resolution_status=ResolutionStatus.addressed)
+    resolved = _group(state=GitHubFindingGroupState.resolved)
+    raw = [collapsed, generation, addressed, resolved]
     filtered = [generation]
     snapshot = compute_filter_snapshot(
         raw,
@@ -235,8 +237,14 @@ def test_compute_filter_snapshot_collapsed_hidden():
         generation_fingerprints={str(generation.id)},
         ever_inlined_fingerprints={str(collapsed.id)},
     )
-    assert snapshot["collapsed_hidden"] == 1
-    assert snapshot["raw_active_before_filters"] == 2
+    assert snapshot == {
+        "raw_active_before_filters": 2,
+        "collapsed_hidden": 1,
+        "orphan_never_inlined_hidden": 0,
+        "compare_failed_hidden": 0,
+        "addressed_pending_hidden": 1,
+        "other_hidden": 0,
+    }
 
 
 def test_post_collapse_rollup_matches_filtered_ctx():
