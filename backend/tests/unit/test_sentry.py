@@ -120,6 +120,7 @@ def test_init_sentry_release_uses_baked_file_when_env_blank(monkeypatch, tmp_pat
     seen = _init_release(monkeypatch, tmp_path, env=env_value, baked="bakedsha\n")
     assert seen["kwargs"]["release"] == "bakedsha"
     assert seen["env"] is None
+    assert os.environ.get("SENTRY_RELEASE") == env_value
 
 
 @pytest.mark.parametrize("env_value", [None, "", "  \n"])
@@ -130,6 +131,10 @@ def test_init_sentry_release_is_none_without_env_or_baked_sha(
     seen = _init_release(monkeypatch, tmp_path, env=env_value, baked=baked)
     assert seen["kwargs"]["release"] is None
     assert seen["env"] is None
+    if env_value is None:
+        assert "SENTRY_RELEASE" not in os.environ
+    else:
+        assert os.environ.get("SENTRY_RELEASE") == env_value
 
 
 def test_init_sentry_send_default_pii_comes_from_settings(monkeypatch, tmp_path):
@@ -150,6 +155,7 @@ def test_init_sentry_send_default_pii_comes_from_settings(monkeypatch, tmp_path)
 )
 def test_unreadable_baked_release_warns_once_and_falls_back_to_none(monkeypatch, exc):
     monkeypatch.delenv("SENTRY_RELEASE", raising=False)
+    monkeypatch.setattr(sentry_module, "_baked_release", sentry_module._BakedRelease())
     with ExitStack() as stack:
         init = _patch_enabled_sentry(stack)
         stack.enter_context(patch.object(sentry_module.os.path, "isfile", return_value=True))
