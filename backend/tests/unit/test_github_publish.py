@@ -281,6 +281,63 @@ def test_load_inline_thread_map_keeps_latest_comment_id():
     assert github_publish._load_inline_thread_map([older, newer]) == {"fp": 999}
 
 
+@pytest.mark.resolve_unmocked
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("current_id", "still_publishable", "outdated_ids", "expected_threads"),
+    [
+        (200, False, set(), {"PRRT_old", "PRRT_new"}),
+        (None, False, set(), {"PRRT_old"}),
+        (200, True, {100}, {"PRRT_old"}),
+        (200, True, {200}, {"PRRT_new"}),
+        (200, True, set(), set()),
+    ],
+)
+async def test_resolve_stale_inline_threads_checks_older_comments(
+    current_id, still_publishable, outdated_ids, expected_threads
+):
+    pull_request_id = uuid.uuid4()
+    group_key = str(uuid.uuid4())
+    older = MagicMock(summary_json={"github_inline_threads": {group_key: 100}})
+    newer = MagicMock(summary_json={"github_inline_threads": {group_key: {"comment_id": 200}}})
+    session = AsyncMock()
+    session.scalars.return_value = []
+    history = await github_publish._load_inline_comment_history(
+        session,
+        pull_request_id=pull_request_id,
+        jobs=[older, newer],
+    )
+    assert history == {100: group_key, 200: group_key}
+    inline_threads = {group_key: current_id} if current_id is not None else {}
+
+    with patch.object(github_publish.github_api, "resolve_review_thread", AsyncMock()) as resolve:
+        skipped, collapsed = await github_publish._resolve_stale_inline_threads(
+            AsyncMock(),
+            session=session,
+            review_run_id=uuid.uuid4(),
+            revision_id=uuid.uuid4(),
+            github_installation_id=12345,
+            owner="acme",
+            repo_name="demo",
+            pull_request_id=pull_request_id,
+            pull_number=7,
+            inline_threads=inline_threads,
+            auth_headers={},
+            thread_index={100: "PRRT_old", 200: "PRRT_new"},
+            outdated_comment_ids=frozenset(outdated_ids),
+            resolved_comment_ids=frozenset({200}) if current_id is None else frozenset(),
+            publishable_fingerprints={group_key} if still_publishable else set(),
+            inline_comment_history=history,
+        )
+
+    assert {call.kwargs["thread_id"] for call in resolve.await_args_list} == expected_threads
+    assert resolve.await_count == len(expected_threads)
+    assert not any(skipped.values())
+    current_closed = "PRRT_new" in expected_threads
+    assert collapsed == ({group_key} if current_closed else set())
+    assert inline_threads == ({group_key: 200} if current_id and not current_closed else {})
+
+
 def test_load_ever_inlined_fingerprints_unions_prior_jobs():
     job_a = MagicMock()
     job_a.summary_json = {"github_inline_threads": {"fp-a": 100}}

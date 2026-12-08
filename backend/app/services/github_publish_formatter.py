@@ -167,6 +167,17 @@ def compute_check_conclusion(groups: list[GitHubFindingGroupORM]) -> str:
     return "neutral" if active else "success"
 
 
+def format_completed_check_title(groups: list[GitHubFindingGroupORM]) -> str:
+    active = _active_groups(groups)
+    blocking = [group for group in active if group.severity != FindingSeverity.info]
+    if blocking:
+        noun = "warning" if all(g.severity == FindingSeverity.warning for g in blocking) else "blocking finding"
+        return f"Review complete — {len(blocking)} open {noun}{'s' if len(blocking) != 1 else ''}"
+    if active:
+        return "Review complete — informational findings only"
+    return "Review complete — no open findings"
+
+
 def extract_summary_blocks_section(markdown: str) -> str | None:
     """Substring from ### This generation through ### Still open on PR block (parity tests)."""
     start = markdown.find("### This generation")
@@ -673,19 +684,6 @@ def _pr_summary_section_end_offset(tail: str) -> int:
     return len(tail)
 
 
-def _format_publishable_status_line(*, still_open: int, hidden_total: int) -> str:
-    if still_open > 0:
-        return (
-            f"**Publishable status:** {still_open} open — see Still open on PR"
-        )
-    if hidden_total > 0:
-        return (
-            "**Publishable status:** Nothing to act on in the tables below "
-            f"({hidden_total} hidden from display — expand breakdown)."
-        )
-    return "**Publishable status:** Nothing to act on in the tables below."
-
-
 def _format_pr_summary_details_block(
     rollup: dict[str, object],
     *,
@@ -705,12 +703,13 @@ def _format_pr_summary_details_block(
         lines.append("")
 
     filter_snapshot = rollup.get("filter_snapshot")
-    if hidden_total > 0 and isinstance(filter_snapshot, dict):
-        lines.append("**Hidden from tables** (no open GitHub thread to act on)")
-        for key, label in _HIDDEN_FILTER_KEYS:
-            count = _safe_snapshot_int(filter_snapshot.get(key))
-            if count:
-                lines.append(f"- {label}: {count}")
+    if hidden_total > 0:
+        lines.append(f"**Hidden from findings tables:** {hidden_total}")
+        if isinstance(filter_snapshot, dict):
+            for key, label in _HIDDEN_FILTER_KEYS:
+                count = _safe_snapshot_int(filter_snapshot.get(key))
+                if count:
+                    lines.append(f"- {label}: {count}")
         lines.append("")
 
     if (
@@ -757,23 +756,23 @@ def format_pr_resolution_rollup_block(rollup: dict[str, object]) -> str:
     resolved = int(rollup.get("resolved_count") or 0)
     still_open = int(rollup.get("still_open_display") or 0)
     filter_snapshot = rollup.get("filter_snapshot")
-    hidden_total = _hidden_total_from_filter_snapshot(filter_snapshot)
+    total = rollup.get("still_open_total")
+    hidden_total = (
+        max(0, total - still_open)
+        if isinstance(total, int)
+        else _hidden_total_from_filter_snapshot(filter_snapshot)
+    )
 
     lines = [
         _PR_SUMMARY_HEADING,
         "",
-        _format_publishable_status_line(still_open=still_open, hidden_total=hidden_total),
+        f"**Needs attention:** {still_open}" + (" — see Still open on PR." if still_open else ""),
         "",
         "| | Count |",
         "|--|--:|",
         f"| Raised on this PR | {raised} |",
         f"| Resolved (lifetime) | {resolved} |",
-        f"| Still open (in tables) | {still_open} |",
     ]
-    if "still_open_total" in rollup:
-        lines.append(f"| Still open (total) | {int(rollup['still_open_total'] or 0)} |")
-    if hidden_total > 0:
-        lines.append(f"| Hidden from tables | {hidden_total} |")
 
     disclosure = rollup.get("lifetime_disclosure")
     if isinstance(disclosure, str) and disclosure.strip():
@@ -861,9 +860,7 @@ def format_pr_rollup_check_one_liner(rollup: dict[str, object]) -> str:
     resolved = int(rollup.get("resolved_count") or 0)
     raised = int(rollup.get("raised_count") or 0)
     still_open = int(rollup.get("still_open_display") or 0)
-    total = rollup.get("still_open_total")
-    open_label = f"{total} still open ({still_open} shown)" if isinstance(total, int) else f"{still_open} still open"
-    return f"**PR (lifetime):** {resolved} resolved / {raised} raised; {open_label}"
+    return f"**Needs attention:** {still_open} · **PR (lifetime):** {resolved} resolved / {raised} raised"
 
 
 def format_push_delta_check_one_liner(ctx: PublishFormatContext) -> str:

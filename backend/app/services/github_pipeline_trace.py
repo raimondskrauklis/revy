@@ -1115,15 +1115,19 @@ async def finalize_pipeline_github_check_failure(
     *,
     pipeline_run_id: UUID,
     summary: str,
-    mark_prior_review_stale: bool = False,
+    response_truncated: bool = False,
 ) -> None:
     await _finalize_pipeline_github_check(
         session,
         pipeline_run_id=pipeline_run_id,
         summary=summary,
         conclusion="failure",
+        title=(
+            "Review could not finish — response truncated"
+            if response_truncated else "Review could not finish"
+        ),
     )
-    if mark_prior_review_stale and settings.github_api_enabled:
+    if response_truncated and settings.github_api_enabled:
         await _mark_prior_review_comment_stale(session, pipeline_run_id=pipeline_run_id)
 
 
@@ -1205,6 +1209,7 @@ async def _finalize_pipeline_github_check(
     pipeline_run_id: UUID,
     summary: str,
     conclusion: Literal["failure", "neutral"],
+    title: str = "Revy code review",
 ) -> None:
     await session.flush()
     await try_persist_models_snapshot(session, pipeline_run_id=pipeline_run_id)
@@ -1229,6 +1234,7 @@ async def _finalize_pipeline_github_check(
                 check_run_id=check_run_id,
                 conclusion=conclusion,
                 summary=summary,
+                title=title,
             )
     except httpx.HTTPError as exc:
         logger.warning(

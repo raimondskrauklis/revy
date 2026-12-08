@@ -71,7 +71,7 @@ async def _record_review_pipeline_trace(
             session,
             pipeline_run_id=pipeline_run.id,
             summary=run.error_message or "Review run failed",
-            mark_prior_review_stale=run.failure_class == GitHubReviewRunFailureClass.truncated,
+            response_truncated=run.failure_class == GitHubReviewRunFailureClass.truncated,
         )
 
 

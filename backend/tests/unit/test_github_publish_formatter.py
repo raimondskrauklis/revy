@@ -33,7 +33,9 @@ from app.services.github_publish_formatter import (
     display_still_open_prior_count,
     extract_summary_blocks_section,
     filter_pr_active_groups_for_summary,
+    format_completed_check_title,
     format_pr_resolution_rollup_block,
+    format_pr_rollup_check_one_liner,
     format_resolution_metrics_block,
     format_summary_comment,
     format_thread_resolve_skipped_block,
@@ -1532,9 +1534,9 @@ def test_index_footer_on_fallback():
 def test_format_pr_resolution_rollup_block_lifetime_heading():
     block = format_pr_resolution_rollup_block(_rollup())
     assert "### PR summary (lifetime)" in block
-    assert "Publishable status" in block
+    assert "**Needs attention:** 2" in block
     assert "Raised on this PR" in block
-    assert "Still open (in tables)" in block
+    assert "Still open (total)" not in block
     assert "<details>" in block
     assert "Lifetime breakdown" in block
 
@@ -1562,9 +1564,46 @@ def test_format_pr_resolution_rollup_block_501_fixture():
             },
         )
     )
-    assert "| Hidden from tables | 12 |" in block
+    main, breakdown = block.split("<details>", 1)
+    assert "**Needs attention:** 0" in main
+    assert "12" not in main
+    assert "**Hidden from findings tables:** 12" in breakdown
     assert "Reconciliation: raised (29) = resolved (17) + display open (0) + hidden (12)" in block
     assert "collapsed inline threads" in block
+
+
+def test_pr_rollup_prioritizes_actionable_count_on_both_surfaces():
+    rollup = _rollup(
+        raised_count=147,
+        resolved_count=134,
+        still_open_display=1,
+        still_open_total=13,
+        filter_snapshot={"collapsed_hidden": 5, "orphan_never_inlined_hidden": 7},
+    )
+    block = format_pr_resolution_rollup_block(rollup)
+    main, breakdown = block.split("<details>", 1)
+    assert "**Needs attention:** 1 — see Still open on PR." in main
+    assert "Still open (total)" not in main
+    assert "**Hidden from findings tables:** 12" in breakdown
+    assert format_pr_rollup_check_one_liner(rollup) == (
+        "**Needs attention:** 1 · **PR (lifetime):** 134 resolved / 147 raised"
+    )
+
+
+@pytest.mark.parametrize(
+    ("severities", "title"),
+    [
+        ([FindingSeverity.warning, FindingSeverity.info], "Review complete — 1 open warning"),
+        ([FindingSeverity.warning] * 3, "Review complete — 3 open warnings"),
+        ([FindingSeverity.error], "Review complete — 1 open blocking finding"),
+        ([FindingSeverity.info], "Review complete — informational findings only"),
+        ([], "Review complete — no open findings"),
+    ],
+)
+def test_format_completed_check_title(severities, title):
+    groups = [_group(severity=severity) for severity in severities]
+    groups.append(_group(state=GitHubFindingGroupState.resolved))
+    assert format_completed_check_title(groups) == title
 
 
 def test_format_pr_resolution_rollup_block_accepts_string_rate():
@@ -1637,8 +1676,8 @@ def test_splice_ignores_pr_summary_heading_mention_in_prose():
     )
     result = splice_deterministic_pr_summary_block(body, ctx)
     assert "Mention ### PR summary (lifetime) in narrative." in result
-    assert "**Publishable status:**" in result
-    assert result.index("### PR summary (lifetime)\n\n**Publishable") > result.index(
+    assert "**Needs attention:**" in result
+    assert result.index("### PR summary (lifetime)\n\n**Needs attention") > result.index(
         "narrative."
     )
 
@@ -1744,7 +1783,7 @@ def test_format_pr_resolution_rollup_block_tolerates_non_numeric_filter_snapshot
             }
         )
     )
-    assert "Hidden from tables | 2 |" in block
+    assert "**Hidden from findings tables:** 2" in block
 
 
 def test_splice_inserts_before_earliest_footer_marker():
