@@ -150,7 +150,6 @@ def test_init_sentry_send_default_pii_comes_from_settings(monkeypatch, tmp_path)
 )
 def test_unreadable_baked_release_warns_once_and_falls_back_to_none(monkeypatch, exc):
     monkeypatch.delenv("SENTRY_RELEASE", raising=False)
-    sentry_module._baked_release_unreadable_warned = False
     with ExitStack() as stack:
         init = _patch_enabled_sentry(stack)
         stack.enter_context(patch.object(sentry_module.os.path, "isfile", return_value=True))

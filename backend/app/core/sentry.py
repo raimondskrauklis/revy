@@ -22,6 +22,12 @@ BAKED_SENTRY_RELEASE_PATH = "/app/sentry_release"
 _baked_release_unreadable_warned = False
 
 
+def reset_baked_release_unreadable_warned() -> None:
+    """Test helper — avoid warn-once state leaking across tests."""
+    global _baked_release_unreadable_warned
+    _baked_release_unreadable_warned = False
+
+
 def should_capture_sentry() -> bool:
     if not settings.sentry_dsn:
         return False
