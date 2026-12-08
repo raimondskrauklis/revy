@@ -243,6 +243,7 @@ jobs:
         run: |
           cd backend
           docker build \
+            --build-arg SENTRY_RELEASE=${{ github.sha }} \
             -t ${{ env.REGISTRY }}/${{ env.REGISTRY_NAME }}/${{ env.BACKEND_IMAGE }}:${{ github.sha }} \
             -t ${{ env.REGISTRY }}/${{ env.REGISTRY_NAME }}/${{ env.BACKEND_IMAGE }}:latest \
             .

@@ -11,6 +11,15 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
 from app.core.config import settings
+from app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
+# Image build writes the deploy git SHA here. A blank SENTRY_RELEASE in
+# --env-file overrides the image ENV; this file is not an environment variable.
+BAKED_SENTRY_RELEASE_PATH = "/app/sentry_release"
+
+_baked_release_unreadable_warned = False
 
 
 def should_capture_sentry() -> bool:
@@ -21,17 +30,61 @@ def should_capture_sentry() -> bool:
     return True
 
 
+def _warn_baked_release_unreadable(path: str, exc: OSError | UnicodeError) -> None:
+    global _baked_release_unreadable_warned
+    if _baked_release_unreadable_warned:
+        return
+    _baked_release_unreadable_warned = True
+    logger.warning(
+        "sentry_baked_release_unreadable",
+        extra={"path": path, "error": str(exc)},
+    )
+
+
+def _read_baked_release() -> str | None:
+    path = BAKED_SENTRY_RELEASE_PATH
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = handle.read()
+    except (OSError, UnicodeError) as exc:
+        _warn_baked_release_unreadable(path, exc)
+        return None
+    baked = raw.strip()
+    return baked or None
+
+
+def resolve_sentry_release() -> str | None:
+    """Deploy SHA from the environment, then the image file. Never app_version."""
+    env_release = (os.getenv("SENTRY_RELEASE") or "").strip()
+    if env_release:
+        return env_release
+    return _read_baked_release()
+
+
+def _drop_blank_sentry_release_env() -> None:
+    """Remove a blank SENTRY_RELEASE so the SDK cannot keep whitespace as the release.
+
+    sentry-sdk replaces ``release=None`` with ``os.environ["SENTRY_RELEASE"]`` when
+    that value is non-empty. Whitespace is non-empty and is not a deploy SHA.
+    """
+    raw = os.environ.get("SENTRY_RELEASE")
+    if raw is not None and not raw.strip():
+        os.environ.pop("SENTRY_RELEASE", None)
+
+
 def init_sentry() -> None:
     """Initialize Sentry once per process. No-op when DSN is unset."""
     if not should_capture_sentry():
         return
 
-    sentry_release = os.getenv("SENTRY_RELEASE") or settings.app_version
+    _drop_blank_sentry_release_env()
 
     sentry_sdk.init(
         dsn=settings.sentry_dsn,
         environment=settings.environment,
-        release=sentry_release,
+        release=resolve_sentry_release(),
         send_default_pii=settings.sentry_send_default_pii,
         enable_logs=True,
         traces_sample_rate=(
