@@ -22,9 +22,9 @@ env:
   BACKEND_CONTAINER_NAME: revy-api
   FRONTEND_CONTAINER_NAME: revy-web
   DOCKER_NETWORK: revy-net
-  # Replace these paths with your production server/volume layout.
-  ENV_FILE_PATH: /opt/revy/backend/.env
-  REVY_VOLUME_ROOT: /opt/revy
+  # Set the mounted production volume in GitHub Actions repository variables.
+  REVY_VOLUME_ROOT: ${{ vars.REVY_VOLUME_ROOT }}
+  ENV_FILE_PATH: ${{ vars.REVY_VOLUME_ROOT }}/backend/.env
   RESTART_WORKERS: "true"
   # "true" skips frontend + backend tests and test-DB migrate in CI. Set "false" once Actions secrets exist.
   SKIP_CI_TESTS: "true"
@@ -219,7 +219,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Verify deploy secrets
+      - name: Verify deploy configuration
         run: |
           set -euo pipefail
           missing=()
@@ -228,6 +228,10 @@ jobs:
           [ -z "${{ secrets.SSH_PRIVATE_KEY }}" ] && missing+=(SSH_PRIVATE_KEY)
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error::Missing GitHub Actions secrets: ${missing[*]}. See deploy/env-examples/github-actions.secrets.example"
+            exit 1
+          fi
+          if [[ ! "$REVY_VOLUME_ROOT" =~ ^(/[a-zA-Z0-9_-]+)+$ ]]; then
+            echo "::error::Set the REVY_VOLUME_ROOT Actions variable to an absolute mount path without a trailing slash."
             exit 1
           fi
 
@@ -346,17 +350,23 @@ jobs:
             set -e
             echo "📁 Ensuring Revy data directories on block volume..."
 
-            mkdir -p \
-              ${{ env.REVY_VOLUME_ROOT }}/data/repos \
-              ${{ env.REVY_VOLUME_ROOT }}/data/worktrees \
-              ${{ env.REVY_VOLUME_ROOT }}/data/exports \
-              ${{ env.REVY_VOLUME_ROOT }}/data/hf-cache \
-              ${{ env.REVY_VOLUME_ROOT }}/secrets
+            if ! mountpoint -q "${{ env.REVY_VOLUME_ROOT }}"; then
+              echo "Revy volume is not mounted at ${{ env.REVY_VOLUME_ROOT }}" >&2
+              exit 1
+            fi
+            if [ ! -f "${{ env.ENV_FILE_PATH }}" ] || [ ! -r "${{ env.ENV_FILE_PATH }}" ]; then
+              echo "Backend env file is missing or unreadable: ${{ env.ENV_FILE_PATH }}" >&2
+              exit 1
+            fi
+            if [ ! -f "${{ env.REVY_VOLUME_ROOT }}/secrets/github-app.pem" ]; then
+              echo "GitHub App key is missing from the Revy volume" >&2
+              exit 1
+            fi
 
             echo "🔐 Ensuring volume ownership for appuser (uid 1000) via Docker (no host sudo)..."
             docker run --rm --user root \
-              -v ${{ env.REVY_VOLUME_ROOT }}/data:/data \
-              -v ${{ env.REVY_VOLUME_ROOT }}/secrets:/secrets \
+              --mount "type=bind,source=${{ env.REVY_VOLUME_ROOT }}/data,target=/data" \
+              --mount "type=bind,source=${{ env.REVY_VOLUME_ROOT }}/secrets,target=/secrets" \
               alpine:3.20 \
               sh -ec '
                 for d in repos worktrees exports hf-cache; do
@@ -364,15 +374,9 @@ jobs:
                   chown -R 1000:1000 "/data/$d"
                   chmod -R 2770 "/data/$d"
                 done
-                if [ -f /secrets/github-app.pem ]; then
-                  chown 1000:1000 /secrets/github-app.pem
-                  chmod 640 /secrets/github-app.pem
-                fi
+                chown 1000:1000 /secrets/github-app.pem
+                chmod 640 /secrets/github-app.pem
               '
-
-            if [ ! -f "${{ env.REVY_VOLUME_ROOT }}/secrets/github-app.pem" ]; then
-              echo "⚠️  Missing ${{ env.REVY_VOLUME_ROOT }}/secrets/github-app.pem — GitHub App API will fail until added"
-            fi
 
             echo "✅ Data directories ready"
 
