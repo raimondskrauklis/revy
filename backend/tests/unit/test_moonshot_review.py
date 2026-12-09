@@ -220,18 +220,25 @@ def test_chat_completion_body_legacy_uses_temperature():
 
 @pytest.mark.parametrize(
     "model_id",
-    ["kimi-k2.7-code", "azure_ai/kimi-k2.7-code"],
+    [
+        "kimi-k2.7-code",
+        "azure_ai/kimi-k2.7-code",
+        "acme/kimi-k2.7-code-20251101",
+        "kimi-k2.6",
+        "litellm/kimi-k2.5-preview",
+    ],
 )
-def test_can_retry_with_larger_budget_accepts_kimi_k27_models(model_id):
+def test_can_retry_with_larger_budget_accepts_k2_thinking_models(model_id):
     with patch("app.integrations.moonshot_review.settings") as mock_settings:
         mock_settings.revy_moonshot_max_completion_tokens = 32768
         assert can_retry_with_larger_budget(model_id)
 
 
-def test_can_retry_with_larger_budget_rejects_non_kimi_k27():
+@pytest.mark.parametrize("model_id", ["kimi-k3", "claude-sonnet-5", "gpt-4"])
+def test_can_retry_with_larger_budget_rejects_non_k2_thinking(model_id):
     with patch("app.integrations.moonshot_review.settings") as mock_settings:
         mock_settings.revy_moonshot_max_completion_tokens = 32768
-        assert not can_retry_with_larger_budget("kimi-k3")
+        assert not can_retry_with_larger_budget(model_id)
 
 
 @pytest.mark.parametrize("content", ["", '{"findings":[]}'])
