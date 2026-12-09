@@ -18,6 +18,15 @@ RUN pip install --upgrade pip && pip install -r requirements/prod.txt
 COPY . .
 
 RUN useradd -m appuser && chown -R appuser:appuser /app
+
+# Deploy git SHA. Empty when built without the build-arg — never default to 1.0.0.
+# A blank SENTRY_RELEASE from --env-file overrides this ENV; the file does not.
+ARG SENTRY_RELEASE=
+ENV SENTRY_RELEASE=${SENTRY_RELEASE}
+RUN printf '%s\n' "$SENTRY_RELEASE" > /app/sentry_release \
+    && chown appuser:appuser /app/sentry_release \
+    && chmod 644 /app/sentry_release
+
 USER appuser
 
 EXPOSE 8000
