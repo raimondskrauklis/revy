@@ -75,6 +75,7 @@ from app.services.github_publish_formatter import (
     build_publish_format_result_async,
     compute_check_conclusion,
     filter_pr_active_groups_for_summary,
+    format_completed_check_title,
     group_identity_key,
     verdict_groups,
 )
@@ -692,6 +693,30 @@ def _load_inline_thread_map(jobs: list[GitHubPublishJobORM]) -> dict[str, int]:
     return merged
 
 
+async def _load_inline_comment_history(
+    session: AsyncSession,
+    *,
+    pull_request_id: UUID,
+    jobs: list[GitHubPublishJobORM],
+) -> dict[int, str]:
+    """Keep earlier comment IDs even when the latest map overwrites the group key."""
+    history: dict[int, str] = {}
+    for job in jobs:
+        if isinstance(job.summary_json, dict):
+            comments = deserialize_inline_thread_map(job.summary_json.get("github_inline_threads"))
+            history.update((comment_id, key) for key, comment_id in comments.items())
+    fp_to_id = await _fingerprint_to_group_id_map(
+        session,
+        pull_request_id=pull_request_id,
+        fingerprints=list({key for key in history.values() if _SHA256_HEX_RE.fullmatch(key)}),
+    )
+    return {
+        comment_id: _rekey_loaded_identity(key, fp_to_id=fp_to_id)
+        for comment_id, key in history.items()
+        if not _SHA256_HEX_RE.fullmatch(key) or key in fp_to_id
+    }
+
+
 def _load_ever_inlined_fingerprints(
     jobs: list[GitHubPublishJobORM],
     *,
@@ -827,10 +852,9 @@ async def _fingerprints_to_resolve_inline_threads(
     *,
     review_run_id: UUID,
     pull_request_id: UUID,
-    inline_threads: dict[str, int],
-    outdated_comment_ids: frozenset[int] | None = None,
+    tracked_fingerprints: set[str],
     publishable_fingerprints: set[str] | None = None,
-) -> tuple[set[str], set[str]]:
+) -> set[str]:
     publishable = publishable_fingerprints
     if publishable is None:
         publishable = await _publishable_fingerprints_for_run(
@@ -838,16 +862,10 @@ async def _fingerprints_to_resolve_inline_threads(
             review_run_id=review_run_id,
             pull_request_id=pull_request_id,
         )
-    fingerprints_to_resolve: set[str] = {
-        fingerprint for fingerprint in inline_threads if fingerprint not in publishable
-    }
-    if outdated_comment_ids:
-        for fingerprint, comment_id in inline_threads.items():
-            if comment_id in outdated_comment_ids:
-                fingerprints_to_resolve.add(fingerprint)
+    fingerprints_to_resolve = tracked_fingerprints - publishable
 
     tracked_ids: list[UUID] = []
-    for key in inline_threads:
+    for key in tracked_fingerprints:
         parsed = _parse_group_id_key(key)
         if parsed is not None:
             tracked_ids.append(parsed)
@@ -875,9 +893,9 @@ async def _fingerprints_to_resolve_inline_threads(
         # re-reports the same identity — avoids stale open threads on fix pushes.
         for group in groups:
             identity = group_identity_key(group)
-            if identity in inline_threads:
+            if identity in tracked_fingerprints:
                 fingerprints_to_resolve.add(identity)
-    return fingerprints_to_resolve, publishable
+    return fingerprints_to_resolve
 
 
 def inline_422_fallback_marker(fingerprint: str) -> str:
@@ -1017,28 +1035,48 @@ async def _resolve_stale_inline_threads(
     outdated_comment_ids: frozenset[int] | None = None,
     resolved_comment_ids: frozenset[int] | None = None,
     publishable_fingerprints: set[str] | None = None,
+    inline_comment_history: dict[int, str] | None = None,
 ) -> tuple[dict[str, int], set[str]]:
     skipped = empty_thread_resolve_skipped()
-    if not inline_threads:
+    current_comment_ids = set(inline_threads.values())
+    historical_threads = {
+        comment_id: key
+        for comment_id, key in (inline_comment_history or {}).items()
+        if comment_id not in current_comment_ids
+        and thread_index is not None
+        and comment_id in thread_index
+        and comment_id not in (resolved_comment_ids or ())
+    }
+    tracked_fingerprints = set(inline_threads) | set(historical_threads.values())
+    if not tracked_fingerprints:
         return skipped, set()
 
-    fingerprints_to_resolve, _publishable_fingerprints = await _fingerprints_to_resolve_inline_threads(
+    fingerprints_to_resolve = await _fingerprints_to_resolve_inline_threads(
         session,
         review_run_id=review_run_id,
         pull_request_id=pull_request_id,
-        inline_threads=inline_threads,
-        outdated_comment_ids=outdated_comment_ids,
+        tracked_fingerprints=tracked_fingerprints,
         publishable_fingerprints=publishable_fingerprints,
     )
     closed_fingerprints: set[str] = set()
+    outdated = outdated_comment_ids or frozenset()
+    candidates = [
+        (fingerprint, comment_id, True)
+        for fingerprint, comment_id in inline_threads.items()
+        if fingerprint in fingerprints_to_resolve or comment_id in outdated
+    ]
+    # An older comment can be outdated independently of the current one for the same group.
+    candidates.extend(
+        (fingerprint, comment_id, False)
+        for comment_id, fingerprint in historical_threads.items()
+        if fingerprint in fingerprints_to_resolve or comment_id in outdated
+    )
 
-    for fingerprint in fingerprints_to_resolve:
-        comment_id = inline_threads.get(fingerprint)
-        if comment_id is None:
-            continue
+    for fingerprint, comment_id, is_current in candidates:
         if resolved_comment_ids and comment_id in resolved_comment_ids:
-            inline_threads.pop(fingerprint, None)
-            closed_fingerprints.add(fingerprint)
+            if is_current:
+                inline_threads.pop(fingerprint, None)
+                closed_fingerprints.add(fingerprint)
             continue
         try:
             thread_id = thread_index.get(comment_id) if thread_index else None
@@ -1068,8 +1106,9 @@ async def _resolve_stale_inline_threads(
                 thread_id=thread_id,
                 auth_headers=auth_headers,
             )
-            inline_threads.pop(fingerprint, None)
-            closed_fingerprints.add(fingerprint)
+            if is_current:
+                inline_threads.pop(fingerprint, None)
+                closed_fingerprints.add(fingerprint)
         except (httpx.HTTPError, RateLimitedError, ServiceUnavailableError) as exc:
             _log_thread_resolve_skipped(
                 pull_request_id=pull_request_id,
@@ -1356,6 +1395,7 @@ class PublishSurfaceBuild:
     prior_collapsed_fingerprints: frozenset[str] = frozenset()
     publish_model_provider: str | None = None
     publish_model_id: str | None = None
+    inline_comment_history: dict[int, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -1801,6 +1841,11 @@ async def _build_publish_surface(
         prior_collapsed_fingerprints=frozenset(prior_collapsed),
         publish_model_provider=formatted.publish_model_provider,
         publish_model_id=formatted.publish_model_id,
+        inline_comment_history=await _load_inline_comment_history(
+            session,
+            pull_request_id=pull_request.id,
+            jobs=prior_jobs,
+        ),
     )
 
 
@@ -1842,7 +1887,7 @@ async def _flush_publish_surface(
         thread_index: dict[int, str] = {}
         outdated_comment_ids: frozenset[int] = frozenset()
         resolved_comment_ids: frozenset[int] = frozenset()
-        if inline_threads:
+        if inline_threads or build.inline_comment_history:
             review_thread_index = await github_api.build_review_thread_index(
                 client,
                 github_installation_id=installation.github_installation_id,
@@ -1880,11 +1925,13 @@ async def _flush_publish_surface(
             outdated_comment_ids=outdated_comment_ids,
             resolved_comment_ids=resolved_comment_ids,
             publishable_fingerprints=set(build.publishable_fingerprints),
+            inline_comment_history=build.inline_comment_history,
         )
 
         issue_comment_body = build.issue_comment
         check_summary_body = build.check_summary
         conclusion = build.conclusion
+        check_title = "Review complete"
         effective_collapsed = build.prior_collapsed_fingerprints | collapsed_fingerprints
         collapsed_summary_json: dict[str, object] | None = None
         if build.format_ctx is not None and collapsed_fingerprints:
@@ -1934,7 +1981,9 @@ async def _flush_publish_surface(
                     build.format_ctx,
                     pr_active_groups=filtered_pr_active,
                 )
-            conclusion = compute_check_conclusion(verdict_groups(format_ctx_for_rollup))
+            findings = verdict_groups(format_ctx_for_rollup)
+            conclusion = compute_check_conclusion(findings)
+            check_title = format_completed_check_title(findings)
             rollup_manifest = await _build_pr_resolution_rollup_manifest(
                 session,
                 ctx=format_ctx_for_rollup,
@@ -1986,6 +2035,7 @@ async def _flush_publish_surface(
                 check_run_id=job.github_check_run_id,
                 conclusion=conclusion,
                 summary=check_summary_body,
+                title=check_title,
                 auth_headers=auth_headers,
             )
             github_check_written = True
@@ -1999,6 +2049,7 @@ async def _flush_publish_surface(
                 check_run_id=build.existing_github_check_run_id,
                 conclusion=conclusion,
                 summary=check_summary_body,
+                title=check_title,
                 auth_headers=auth_headers,
             )
             github_check_written = True
@@ -2012,6 +2063,7 @@ async def _flush_publish_surface(
                 external_id=build.external_id,
                 conclusion=conclusion,
                 summary=check_summary_body,
+                title=check_title,
                 auth_headers=auth_headers,
             )
             job.github_check_run_id = check_run_id

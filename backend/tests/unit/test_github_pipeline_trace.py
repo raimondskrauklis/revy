@@ -324,8 +324,9 @@ async def test_purge_old_pipeline_artifacts_deletes_rows():
     assert settings.pipeline_retention_days == 90
 
 
+@pytest.mark.parametrize("truncated", [False, True])
 @pytest.mark.asyncio
-async def test_finalize_pipeline_github_check_neutral_updates_check():
+async def test_finalize_pipeline_github_check_updates_title(truncated):
     pipeline_run_id = uuid.uuid4()
     revision_id = uuid.uuid4()
     pull_request_id = uuid.uuid4()
@@ -373,14 +374,29 @@ async def test_finalize_pipeline_github_check_neutral_updates_check():
                         client.__aexit__ = AsyncMock(return_value=None)
                         client_mock.return_value = client
 
-                        await finalize_pipeline_github_check_neutral(
-                            session,
-                            pipeline_run_id=pipeline_run_id,
-                            summary="Review skipped — pull request is draft or not open",
-                        )
+                        if truncated:
+                            with patch(
+                                "app.services.github_pipeline_trace._mark_prior_review_comment_stale",
+                                AsyncMock(),
+                            ):
+                                await finalize_pipeline_github_check_failure(
+                                    session,
+                                    pipeline_run_id=pipeline_run_id,
+                                    summary="Review model response truncated",
+                                    response_truncated=True,
+                                )
+                        else:
+                            await finalize_pipeline_github_check_neutral(
+                                session,
+                                pipeline_run_id=pipeline_run_id,
+                                summary="Review skipped — pull request is draft or not open",
+                            )
 
     update_mock.assert_awaited_once()
-    assert update_mock.await_args.kwargs["conclusion"] == "neutral"
+    assert update_mock.await_args.kwargs["conclusion"] == ("failure" if truncated else "neutral")
+    assert update_mock.await_args.kwargs["title"] == (
+        "Review could not finish — response truncated" if truncated else "Revy code review"
+    )
     assert update_mock.await_args.kwargs["check_run_id"] == 42
 
 
@@ -405,7 +421,7 @@ async def test_failed_review_marks_prior_comment_stale_only_for_current_head(cur
             session,
             pipeline_run_id=pipeline_id,
             summary="Review model response truncated",
-            mark_prior_review_stale=True,
+            response_truncated=True,
         )
     assert finalize.await_args.kwargs["conclusion"] == "failure"
     if current_sha == "failed-head":
