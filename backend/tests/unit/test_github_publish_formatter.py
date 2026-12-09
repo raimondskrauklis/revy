@@ -1534,7 +1534,7 @@ def test_index_footer_on_fallback():
 def test_format_pr_resolution_rollup_block_lifetime_heading():
     block = format_pr_resolution_rollup_block(_rollup())
     assert "### PR summary (lifetime)" in block
-    assert "**Needs attention:** 2" in block
+    assert "| Needs attention | 2 |" in block
     assert "Raised on this PR" in block
     assert "Still open (total)" not in block
     assert "<details>" in block
@@ -1565,7 +1565,7 @@ def test_format_pr_resolution_rollup_block_501_fixture():
         )
     )
     main, breakdown = block.split("<details>", 1)
-    assert "**Needs attention:** 0" in main
+    assert "| Needs attention | 0 |" in main
     assert "12" not in main
     assert "**Hidden from findings tables:** 12" in breakdown
     assert "Reconciliation: raised (29) = resolved (17) + display open (0) + hidden (12)" in block
@@ -1582,7 +1582,7 @@ def test_pr_rollup_prioritizes_actionable_count_on_both_surfaces():
     )
     block = format_pr_resolution_rollup_block(rollup)
     main, breakdown = block.split("<details>", 1)
-    assert "**Needs attention:** 1 — see Still open on PR." in main
+    assert "| Needs attention | 1 |" in main
     assert "Still open (total)" not in main
     assert "**Hidden from findings tables:** 12" in breakdown
     assert format_pr_rollup_check_one_liner(rollup) == (
@@ -1676,8 +1676,8 @@ def test_splice_ignores_pr_summary_heading_mention_in_prose():
     )
     result = splice_deterministic_pr_summary_block(body, ctx)
     assert "Mention ### PR summary (lifetime) in narrative." in result
-    assert "**Needs attention:**" in result
-    assert result.index("### PR summary (lifetime)\n\n**Needs attention") > result.index(
+    assert "| Needs attention |" in result
+    assert result.index("### PR summary (lifetime)\n\n| | Count |") > result.index(
         "narrative."
     )
 

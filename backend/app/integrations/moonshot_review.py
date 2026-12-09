@@ -116,7 +116,7 @@ class LlmResponseTruncatedError(ServiceUnavailableError):
 
 def can_retry_with_larger_budget(model: str) -> bool:
     return (
-        model.strip().lower() == "azure_ai/kimi-k2.7-code"
+        _uses_k2_thinking_params(model)
         and settings.revy_moonshot_max_completion_tokens < _K2_RECOVERY_BUDGET
     )
 

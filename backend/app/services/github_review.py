@@ -1229,7 +1229,7 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
                 review_duration_ms += int((time.monotonic() - attempt_started) * 1000)
                 if (
                     attempt != 0
-                    or model_ref.provider != "rtu"
+                    or model_ref.provider not in {"rtu", "moonshot"}
                     or not moonshot_review.can_retry_with_larger_budget(model_ref.model_id)
                 ):
                     raise

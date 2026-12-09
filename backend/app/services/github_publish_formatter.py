@@ -766,12 +766,11 @@ def format_pr_resolution_rollup_block(rollup: dict[str, object]) -> str:
     lines = [
         _PR_SUMMARY_HEADING,
         "",
-        f"**Needs attention:** {still_open}" + (" — see Still open on PR." if still_open else ""),
-        "",
         "| | Count |",
         "|--|--:|",
         f"| Raised on this PR | {raised} |",
         f"| Resolved (lifetime) | {resolved} |",
+        f"| Needs attention | {still_open} |",
     ]
 
     disclosure = rollup.get("lifetime_disclosure")
