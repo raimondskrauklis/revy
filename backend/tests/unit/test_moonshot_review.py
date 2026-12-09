@@ -16,6 +16,7 @@ from app.integrations.moonshot_review import (
     LlmResponseTruncatedError,
     _chat_completion_body,
     _extract_message_content,
+    can_retry_with_larger_budget,
     complete_issue_comment_markdown,
     complete_review,
     parse_review_json,
@@ -215,6 +216,22 @@ def test_chat_completion_body_legacy_uses_temperature():
     assert "max_completion_tokens" not in body
     assert "thinking" not in body
     assert "reasoning_effort" not in body
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    ["kimi-k2.7-code", "azure_ai/kimi-k2.7-code"],
+)
+def test_can_retry_with_larger_budget_accepts_kimi_k27_models(model_id):
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_moonshot_max_completion_tokens = 32768
+        assert can_retry_with_larger_budget(model_id)
+
+
+def test_can_retry_with_larger_budget_rejects_non_kimi_k27():
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_moonshot_max_completion_tokens = 32768
+        assert not can_retry_with_larger_budget("kimi-k3")
 
 
 @pytest.mark.parametrize("content", ["", '{"findings":[]}'])

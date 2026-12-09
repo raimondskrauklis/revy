@@ -114,9 +114,14 @@ class LlmResponseTruncatedError(ServiceUnavailableError):
         super().__init__(message="Review model response truncated", error_code="llm_truncated")
 
 
+def _supports_k2_truncation_recovery(model: str) -> bool:
+    normalized = model.strip().lower()
+    return normalized in {"azure_ai/kimi-k2.7-code", "kimi-k2.7-code"}
+
+
 def can_retry_with_larger_budget(model: str) -> bool:
     return (
-        model.strip().lower() == "azure_ai/kimi-k2.7-code"
+        _supports_k2_truncation_recovery(model)
         and settings.revy_moonshot_max_completion_tokens < _K2_RECOVERY_BUDGET
     )
 
