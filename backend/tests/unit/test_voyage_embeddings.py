@@ -61,6 +61,13 @@ async def test_embed_texts_omits_output_dimension_for_fixed_dim_models():
     assert "output_dimension" not in payload
 
 
+def test_parse_embedding_vectors_requires_expected_count():
+    data = {"data": [{"embedding": [0.1]}]}
+    with pytest.raises(ServiceUnavailableError) as exc:
+        voyage_embeddings._parse_embedding_vectors(data, expected_count=2)
+    assert exc.value.error_code == "embeddings_error"
+
+
 @pytest.mark.asyncio
 async def test_embed_texts_raises_on_malformed_embedding_item():
     client = AsyncMock()

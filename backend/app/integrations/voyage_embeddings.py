@@ -32,7 +32,7 @@ VOYAGE_API_URL = "https://api.voyageai.com/v1/embeddings"
 BATCH_SIZE = 128
 VOYAGE_API_MAX_BATCH_TOKENS = 320_000
 # Pack below the API cap; server counts tokens after truncation.
-VOYAGE_BATCH_TOKEN_BUDGET = 280_000
+VOYAGE_BATCH_TOKEN_BUDGET = VOYAGE_API_MAX_BATCH_TOKENS - 40_000
 _BATCH_TOKEN_LIMIT_MARKER = "TOO_MANY_TOKENS_IN_BATCH"
 MAX_EMBED_REQUEST_RETRIES = 5
 RETRYABLE_STATUS_CODES = frozenset({429, 503})
@@ -46,10 +46,9 @@ _FLEXIBLE_DIMENSION_MODEL_PREFIXES = (
 
 
 def _estimate_text_tokens(text: str) -> int:
-    stripped = text.strip()
-    if not stripped:
+    if not text:
         return 1
-    return max(1, (len(stripped) + 3) // 4)
+    return max(1, (len(text) + 3) // 4)
 
 
 def pack_embedding_batches(
@@ -270,7 +269,7 @@ def _require_embeddings_enabled() -> None:
         )
 
 
-def _parse_embedding_vectors(data: object) -> list[list[float]]:
+def _parse_embedding_vectors(data: object, *, expected_count: int) -> list[list[float]]:
     if not isinstance(data, dict):
         raise ServiceUnavailableError(
             message="Voyage embeddings response invalid",
@@ -289,6 +288,11 @@ def _parse_embedding_vectors(data: object) -> list[list[float]]:
             continue
         raise ServiceUnavailableError(
             message="Voyage embeddings response invalid",
+            error_code="embeddings_error",
+        )
+    if len(vectors) != expected_count:
+        raise ServiceUnavailableError(
+            message="Voyage embeddings response count mismatch",
             error_code="embeddings_error",
         )
     return vectors
@@ -385,7 +389,7 @@ async def _embed_document_batch(
 
         _log_voyage_error(response)
         response.raise_for_status()
-        vectors = _parse_embedding_vectors(response.json())
+        vectors = _parse_embedding_vectors(response.json(), expected_count=len(batch))
         if attempt_id is not None:
             await try_complete_attempt(
                 attempt_id,
@@ -473,17 +477,5 @@ async def embed_query(client: httpx.AsyncClient, query: str) -> list[float]:
     )
     _log_voyage_error(response)
     response.raise_for_status()
-    data = response.json()
-    items = data.get("data")
-    if not isinstance(items, list) or not items:
-        raise ServiceUnavailableError(
-            message="Voyage embeddings response invalid",
-            error_code="embeddings_error",
-        )
-    embedding = items[0].get("embedding") if isinstance(items[0], dict) else None
-    if not isinstance(embedding, list):
-        raise ServiceUnavailableError(
-            message="Voyage embeddings response invalid",
-            error_code="embeddings_error",
-        )
-    return embedding
+    vectors = _parse_embedding_vectors(response.json(), expected_count=1)
+    return vectors[0]
