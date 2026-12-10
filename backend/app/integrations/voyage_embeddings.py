@@ -48,7 +48,7 @@ _FLEXIBLE_DIMENSION_MODEL_PREFIXES = (
 def _estimate_text_tokens(text: str) -> int:
     if not text:
         return 1
-    return max(1, (len(text) + 3) // 4)
+    return max(1, (len(text.encode("utf-8")) + 3) // 4)
 
 
 def pack_embedding_batches(

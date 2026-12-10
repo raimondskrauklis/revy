@@ -136,6 +136,13 @@ async def test_embed_texts_logs_voyage_error_body():
     assert logger_mock.error.call_args.args[0] == "voyage_embeddings_request_failed"
 
 
+def test_estimate_text_tokens_uses_utf8_byte_length():
+    ascii_text = "a" * 8
+    cjk_text = "你" * 4
+    assert voyage_embeddings._estimate_text_tokens(ascii_text) == 2
+    assert voyage_embeddings._estimate_text_tokens(cjk_text) > 2
+
+
 def test_pack_embedding_batches_splits_by_token_budget():
     ten_tokens = "a" * 40
     batches = voyage_embeddings.pack_embedding_batches(
