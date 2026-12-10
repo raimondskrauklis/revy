@@ -333,17 +333,19 @@ async def _embed_document_batch(
             ),
         )
         if _is_batch_token_limit_response(response):
-            _log_voyage_error(response)
             if len(batch) <= 1:
+                _log_voyage_error(response)
                 response.raise_for_status()
             mid = len(batch) // 2
             logger.warning(
                 "voyage_embeddings_batch_token_limit_split",
                 extra={
+                    "status_code": response.status_code,
                     "batch_size": len(batch),
                     "model": model,
                     "left_size": mid,
                     "right_size": len(batch) - mid,
+                    "body": response.text[:500],
                 },
             )
             token_exc = httpx.HTTPStatusError(
