@@ -2,6 +2,7 @@
 """Voyage embeddings client — R3."""
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 from app.core.exceptions import ServiceUnavailableError
@@ -126,3 +127,84 @@ async def test_embed_texts_logs_voyage_error_body():
 
     logger_mock.error.assert_called_once()
     assert logger_mock.error.call_args.args[0] == "voyage_embeddings_request_failed"
+
+
+def test_pack_embedding_batches_splits_by_token_budget():
+    ten_tokens = "a" * 40
+    batches = voyage_embeddings.pack_embedding_batches(
+        [ten_tokens, ten_tokens, ten_tokens],
+        max_items=128,
+        token_budget=25,
+    )
+    assert len(batches) == 2
+    assert len(batches[0]) == 2
+    assert len(batches[1]) == 1
+
+
+def test_pack_embedding_batches_respects_max_items():
+    batches = voyage_embeddings.pack_embedding_batches(
+        ["a", "b", "c", "d", "e"],
+        max_items=2,
+        token_budget=1_000_000,
+    )
+    assert batches == [["a", "b"], ["c", "d"], ["e"]]
+
+
+def test_is_batch_token_limit_response_matches_voyage_error():
+    response = MagicMock()
+    response.status_code = 400
+    response.text = (
+        'Invalid request: Your batch has 784405 tokens, '
+        "but the max allowed tokens per submitted batch is 320000. "
+        "Error code: TOO_MANY_TOKENS_IN_BATCH"
+    )
+    assert voyage_embeddings._is_batch_token_limit_response(response) is True
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_splits_oversized_batch_on_token_limit():
+    client = AsyncMock()
+    texts = ["alpha", "beta"]
+
+    token_limit = MagicMock()
+    token_limit.status_code = 400
+    token_limit.text = "TOO_MANY_TOKENS_IN_BATCH"
+    token_limit.request = httpx.Request("POST", voyage_embeddings.VOYAGE_API_URL)
+    token_limit.raise_for_status = MagicMock(
+        side_effect=httpx.HTTPStatusError(
+            "bad request",
+            request=token_limit.request,
+            response=token_limit,
+        )
+    )
+
+    success = MagicMock()
+    success.status_code = 200
+    success.raise_for_status = MagicMock()
+    success.json = MagicMock(return_value={"data": [{"embedding": [0.1]}]})
+
+    async def fake_post(*_args, **kwargs):
+        payload = kwargs["json"]
+        inputs = payload["input"]
+        if len(inputs) > 1:
+            return token_limit
+        success.json = MagicMock(
+            return_value={"data": [{"embedding": [float(len(inputs))]}]}
+        )
+        return success
+
+    client.post = AsyncMock(side_effect=fake_post)
+
+    with patch("app.integrations.voyage_embeddings.settings") as mock_settings:
+        mock_settings.embeddings_enabled = True
+        mock_settings.voyage_api_key = "key"
+        mock_settings.revy_embedding_model = "voyage-code-3"
+        mock_settings.revy_embedding_dimensions = 1024
+        with patch(
+            "app.integrations.voyage_embeddings.pack_embedding_batches",
+            return_value=[texts],
+        ):
+            vectors = await voyage_embeddings.embed_texts(client, texts)
+
+    assert vectors == [[1.0], [1.0]]
+    assert client.post.await_count == 3

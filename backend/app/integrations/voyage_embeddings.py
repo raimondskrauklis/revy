@@ -30,14 +30,84 @@ logger = get_logger(__name__)
 
 VOYAGE_API_URL = "https://api.voyageai.com/v1/embeddings"
 BATCH_SIZE = 128
+VOYAGE_API_MAX_BATCH_TOKENS = 320_000
+# Pack below the API cap; server counts tokens after truncation.
+VOYAGE_BATCH_TOKEN_BUDGET = 280_000
+_BATCH_TOKEN_LIMIT_MARKER = "TOO_MANY_TOKENS_IN_BATCH"
 MAX_EMBED_REQUEST_RETRIES = 5
 RETRYABLE_STATUS_CODES = frozenset({429, 503})
 _FLEXIBLE_DIMENSION_MODEL_PREFIXES = (
     "voyage-code-3",
+    "voyage-code-4",
     "voyage-4",
     "voyage-3-large",
     "voyage-3.5",
 )
+
+
+def _estimate_text_tokens(text: str) -> int:
+    stripped = text.strip()
+    if not stripped:
+        return 1
+    return max(1, (len(stripped) + 3) // 4)
+
+
+def pack_embedding_batches(
+    texts: list[str],
+    *,
+    max_items: int = BATCH_SIZE,
+    token_budget: int = VOYAGE_BATCH_TOKEN_BUDGET,
+) -> list[list[str]]:
+    if max_items < 1:
+        msg = "max_items must be at least 1"
+        raise ValueError(msg)
+    if token_budget < 1:
+        msg = "token_budget must be at least 1"
+        raise ValueError(msg)
+    batches: list[list[str]] = []
+    current: list[str] = []
+    current_tokens = 0
+    for text in texts:
+        tokens = _estimate_text_tokens(text)
+        if tokens > token_budget:
+            if current:
+                batches.append(current)
+                current = []
+                current_tokens = 0
+            batches.append([text])
+            continue
+        exceeds_items = bool(current) and len(current) >= max_items
+        exceeds_tokens = bool(current) and current_tokens + tokens > token_budget
+        if exceeds_items or exceeds_tokens:
+            batches.append(current)
+            current = [text]
+            current_tokens = tokens
+        else:
+            current.append(text)
+            current_tokens += tokens
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _is_batch_token_limit_response(response: httpx.Response) -> bool:
+    if response.status_code != 400:
+        return False
+    body = response.text
+    if _BATCH_TOKEN_LIMIT_MARKER in body:
+        return True
+    lowered = body.lower()
+    return "max allowed tokens per submitted batch" in lowered
+
+
+@dataclass(slots=True)
+class _EmbedAttemptNoAllocator:
+    next_no: int
+
+    def take(self) -> int:
+        value = self.next_no
+        self.next_no += 1
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,6 +270,149 @@ def _require_embeddings_enabled() -> None:
         )
 
 
+def _parse_embedding_vectors(data: object) -> list[list[float]]:
+    if not isinstance(data, dict):
+        raise ServiceUnavailableError(
+            message="Voyage embeddings response invalid",
+            error_code="embeddings_error",
+        )
+    items = data.get("data")
+    if not isinstance(items, list):
+        raise ServiceUnavailableError(
+            message="Voyage embeddings response invalid",
+            error_code="embeddings_error",
+        )
+    vectors: list[list[float]] = []
+    for item in items:
+        if isinstance(item, dict) and isinstance(item.get("embedding"), list):
+            vectors.append(item["embedding"])
+            continue
+        raise ServiceUnavailableError(
+            message="Voyage embeddings response invalid",
+            error_code="embeddings_error",
+        )
+    return vectors
+
+
+async def _embed_document_batch(
+    client: httpx.AsyncClient,
+    *,
+    api_key: str,
+    batch: list[str],
+    model: str,
+    dimension: int | None,
+    recorder: VoyageEmbedRecorderContext | None,
+    attempt_allocator: _EmbedAttemptNoAllocator | None,
+) -> list[list[float]]:
+    attempt_id = None
+    attempt_started = time.monotonic()
+    attempt_no = attempt_allocator.take() if attempt_allocator is not None else 0
+    if recorder is not None:
+        attempt_id = await try_start_attempt(
+            LlmAttemptStartContext(
+                pipeline_run_id=recorder.pipeline_run_id,
+                review_run_id=None,
+                index_job_id=recorder.index_job_id,
+                step_type=LlmCallStepType.index_embed,
+                operation_name=LlmCallOperationName.embeddings,
+                attempt_no=attempt_no,
+                provider="voyage",
+                request_model=model,
+                batch_size=len(batch),
+            )
+        )
+    try:
+        response = await _post_embeddings(
+            client,
+            api_key=api_key,
+            body=_embedding_request_body(
+                batch,
+                input_type="document",
+                model=model,
+                output_dimension=dimension,
+            ),
+        )
+        if _is_batch_token_limit_response(response):
+            _log_voyage_error(response)
+            if len(batch) <= 1:
+                response.raise_for_status()
+            mid = len(batch) // 2
+            logger.warning(
+                "voyage_embeddings_batch_token_limit_split",
+                extra={
+                    "batch_size": len(batch),
+                    "model": model,
+                    "left_size": mid,
+                    "right_size": len(batch) - mid,
+                },
+            )
+            token_exc = httpx.HTTPStatusError(
+                "voyage batch token limit",
+                request=response.request,
+                response=response,
+            )
+            if attempt_id is not None:
+                await try_fail_attempt(
+                    attempt_id,
+                    context=_embed_attempt_fail_context(
+                        token_exc,
+                        wait_ms=int((time.monotonic() - attempt_started) * 1000),
+                    ),
+                    exc=token_exc,
+                )
+                attempt_id = None
+            left = await _embed_document_batch(
+                client,
+                api_key=api_key,
+                batch=batch[:mid],
+                model=model,
+                dimension=dimension,
+                recorder=recorder,
+                attempt_allocator=attempt_allocator,
+            )
+            right = await _embed_document_batch(
+                client,
+                api_key=api_key,
+                batch=batch[mid:],
+                model=model,
+                dimension=dimension,
+                recorder=recorder,
+                attempt_allocator=attempt_allocator,
+            )
+            return left + right
+
+        _log_voyage_error(response)
+        response.raise_for_status()
+        vectors = _parse_embedding_vectors(response.json())
+        if attempt_id is not None:
+            await try_complete_attempt(
+                attempt_id,
+                context=LlmAttemptCompleteContext(
+                    wait_ms=int((time.monotonic() - attempt_started) * 1000),
+                    http_status=response.status_code,
+                ),
+            )
+        return vectors
+    except (
+        httpx.HTTPStatusError,
+        httpx.TimeoutException,
+        ServiceUnavailableError,
+        ValueError,
+        RuntimeError,
+        OSError,
+    ) as exc:
+        if attempt_id is not None:
+            await try_fail_attempt(
+                attempt_id,
+                context=_embed_attempt_fail_context(
+                    exc,
+                    wait_ms=int((time.monotonic() - attempt_started) * 1000),
+                ),
+                exc=exc,
+            )
+        raise
+
+
 async def embed_texts(
     client: httpx.AsyncClient,
     texts: list[str],
@@ -224,78 +437,20 @@ async def embed_texts(
     if dimension is None and recorder is not None:
         dimension = recorder.output_dimension
     vectors: list[list[float]] = []
-    for batch_index, start in enumerate(range(0, len(texts), BATCH_SIZE)):
-        batch = texts[start : start + BATCH_SIZE]
-        attempt_id = None
-        attempt_started = time.monotonic()
-        if recorder is not None:
-            attempt_id = await try_start_attempt(
-                LlmAttemptStartContext(
-                    pipeline_run_id=recorder.pipeline_run_id,
-                    review_run_id=None,
-                    index_job_id=recorder.index_job_id,
-                    step_type=LlmCallStepType.index_embed,
-                    operation_name=LlmCallOperationName.embeddings,
-                    attempt_no=recorder.attempt_no + batch_index,
-                    provider="voyage",
-                    request_model=model,
-                    batch_size=len(batch),
-                )
-            )
-        try:
-            response = await _post_embeddings(
-                client,
-                api_key=api_key,
-                body=_embedding_request_body(
-                    batch,
-                    input_type="document",
-                    model=model,
-                    output_dimension=dimension,
-                ),
-            )
-            _log_voyage_error(response)
-            response.raise_for_status()
-            data = response.json()
-            items = data.get("data")
-            if not isinstance(items, list):
-                raise ServiceUnavailableError(
-                    message="Voyage embeddings response invalid",
-                    error_code="embeddings_error",
-                )
-            for item in items:
-                if isinstance(item, dict) and isinstance(item.get("embedding"), list):
-                    vectors.append(item["embedding"])
-                    continue
-                raise ServiceUnavailableError(
-                    message="Voyage embeddings response invalid",
-                    error_code="embeddings_error",
-                )
-            if attempt_id is not None:
-                await try_complete_attempt(
-                    attempt_id,
-                    context=LlmAttemptCompleteContext(
-                        wait_ms=int((time.monotonic() - attempt_started) * 1000),
-                        http_status=response.status_code,
-                    ),
-                )
-        except (
-            httpx.HTTPStatusError,
-            httpx.TimeoutException,
-            ServiceUnavailableError,
-            ValueError,
-            RuntimeError,
-            OSError,
-        ) as exc:
-            if attempt_id is not None:
-                await try_fail_attempt(
-                    attempt_id,
-                    context=_embed_attempt_fail_context(
-                        exc,
-                        wait_ms=int((time.monotonic() - attempt_started) * 1000),
-                    ),
-                    exc=exc,
-                )
-            raise
+    attempt_allocator = (
+        _EmbedAttemptNoAllocator(next_no=recorder.attempt_no) if recorder is not None else None
+    )
+    for batch in pack_embedding_batches(texts):
+        batch_vectors = await _embed_document_batch(
+            client,
+            api_key=api_key,
+            batch=batch,
+            model=model,
+            dimension=dimension,
+            recorder=recorder,
+            attempt_allocator=attempt_allocator,
+        )
+        vectors.extend(batch_vectors)
     return vectors
 
 
