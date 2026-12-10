@@ -51,6 +51,53 @@ def _estimate_text_tokens(text: str) -> int:
     return max(1, (len(text.encode("utf-8")) + 3) // 4)
 
 
+def _utf8_safe_chunk_end(raw: bytes, start: int, max_end: int) -> int:
+    end = min(max_end, len(raw))
+    while end > start:
+        try:
+            raw[start:end].decode("utf-8")
+        except UnicodeDecodeError:
+            end -= 1
+            continue
+        return end
+    return min(start + 1, len(raw))
+
+
+def _split_text_to_estimated_token_parts(text: str, token_budget: int) -> list[str]:
+    if token_budget < 1:
+        msg = "token_budget must be at least 1"
+        raise ValueError(msg)
+    raw = text.encode("utf-8")
+    max_bytes = token_budget * 4
+    if len(raw) <= max_bytes:
+        return [text]
+    parts: list[str] = []
+    start = 0
+    while start < len(raw):
+        end = _utf8_safe_chunk_end(raw, start, start + max_bytes)
+        parts.append(raw[start:end].decode("utf-8"))
+        start = end
+    return [part for part in parts if part]
+
+
+def _mean_pool_vectors(vectors: list[list[float]]) -> list[float]:
+    if not vectors:
+        msg = "vectors must not be empty"
+        raise ValueError(msg)
+    width = len(vectors[0])
+    if width == 0 or any(len(row) != width for row in vectors):
+        raise ServiceUnavailableError(
+            message="Voyage embeddings response invalid",
+            error_code="embeddings_error",
+        )
+    pooled = [0.0] * width
+    for row in vectors:
+        for index, value in enumerate(row):
+            pooled[index] += float(value)
+    count = float(len(vectors))
+    return [value / count for value in pooled]
+
+
 def pack_embedding_batches(
     texts: list[str],
     *,
@@ -298,6 +345,63 @@ def _parse_embedding_vectors(data: object, *, expected_count: int) -> list[list[
     return vectors
 
 
+async def _record_embed_attempt_success(
+    *,
+    recorder: VoyageEmbedRecorderContext,
+    attempt_allocator: _EmbedAttemptNoAllocator,
+    model: str,
+    batch_size: int,
+    wait_ms: int,
+    http_status: int,
+) -> None:
+    attempt_id = await try_start_attempt(
+        LlmAttemptStartContext(
+            pipeline_run_id=recorder.pipeline_run_id,
+            review_run_id=None,
+            index_job_id=recorder.index_job_id,
+            step_type=LlmCallStepType.index_embed,
+            operation_name=LlmCallOperationName.embeddings,
+            attempt_no=attempt_allocator.take(),
+            provider="voyage",
+            request_model=model,
+            batch_size=batch_size,
+        )
+    )
+    await try_complete_attempt(
+        attempt_id,
+        context=LlmAttemptCompleteContext(wait_ms=wait_ms, http_status=http_status),
+    )
+
+
+async def _record_embed_attempt_failure(
+    *,
+    recorder: VoyageEmbedRecorderContext,
+    attempt_allocator: _EmbedAttemptNoAllocator,
+    model: str,
+    batch_size: int,
+    wait_ms: int,
+    exc: BaseException,
+) -> None:
+    attempt_id = await try_start_attempt(
+        LlmAttemptStartContext(
+            pipeline_run_id=recorder.pipeline_run_id,
+            review_run_id=None,
+            index_job_id=recorder.index_job_id,
+            step_type=LlmCallStepType.index_embed,
+            operation_name=LlmCallOperationName.embeddings,
+            attempt_no=attempt_allocator.take(),
+            provider="voyage",
+            request_model=model,
+            batch_size=batch_size,
+        )
+    )
+    await try_fail_attempt(
+        attempt_id,
+        context=_embed_attempt_fail_context(exc, wait_ms=wait_ms),
+        exc=exc,
+    )
+
+
 async def _embed_document_batch(
     client: httpx.AsyncClient,
     *,
@@ -308,23 +412,7 @@ async def _embed_document_batch(
     recorder: VoyageEmbedRecorderContext | None,
     attempt_allocator: _EmbedAttemptNoAllocator | None,
 ) -> list[list[float]]:
-    attempt_id = None
     attempt_started = time.monotonic()
-    attempt_no = attempt_allocator.take() if attempt_allocator is not None else 0
-    if recorder is not None:
-        attempt_id = await try_start_attempt(
-            LlmAttemptStartContext(
-                pipeline_run_id=recorder.pipeline_run_id,
-                review_run_id=None,
-                index_job_id=recorder.index_job_id,
-                step_type=LlmCallStepType.index_embed,
-                operation_name=LlmCallOperationName.embeddings,
-                attempt_no=attempt_no,
-                provider="voyage",
-                request_model=model,
-                batch_size=len(batch),
-            )
-        )
     try:
         response = await _post_embeddings(
             client,
@@ -338,8 +426,42 @@ async def _embed_document_batch(
         )
         if _is_batch_token_limit_response(response):
             if len(batch) <= 1:
+                split_budget = VOYAGE_BATCH_TOKEN_BUDGET
+                while split_budget >= 64:
+                    parts = _split_text_to_estimated_token_parts(
+                        batch[0],
+                        split_budget,
+                    )
+                    if len(parts) > 1:
+                        logger.warning(
+                            "voyage_embeddings_singleton_mean_pool",
+                            extra={
+                                "model": model,
+                                "part_count": len(parts),
+                                "split_budget": split_budget,
+                                "original_bytes": len(batch[0].encode("utf-8")),
+                            },
+                        )
+                        part_vectors: list[list[float]] = []
+                        for part in parts:
+                            part_vectors.extend(
+                                await _embed_document_batch(
+                                    client,
+                                    api_key=api_key,
+                                    batch=[part],
+                                    model=model,
+                                    dimension=dimension,
+                                    recorder=recorder,
+                                    attempt_allocator=attempt_allocator,
+                                )
+                            )
+                        return [_mean_pool_vectors(part_vectors)]
+                    split_budget //= 2
                 _log_voyage_error(response)
-                response.raise_for_status()
+                raise ServiceUnavailableError(
+                    message="Voyage embedding input exceeds per-batch token limit",
+                    error_code="embeddings_error",
+                )
             mid = len(batch) // 2
             logger.warning(
                 "voyage_embeddings_batch_token_limit_split",
@@ -352,21 +474,6 @@ async def _embed_document_batch(
                     "body": response.text[:500],
                 },
             )
-            token_exc = httpx.HTTPStatusError(
-                "voyage batch token limit",
-                request=response.request,
-                response=response,
-            )
-            if attempt_id is not None:
-                await try_fail_attempt(
-                    attempt_id,
-                    context=_embed_attempt_fail_context(
-                        token_exc,
-                        wait_ms=int((time.monotonic() - attempt_started) * 1000),
-                    ),
-                    exc=token_exc,
-                )
-                attempt_id = None
             left = await _embed_document_batch(
                 client,
                 api_key=api_key,
@@ -390,13 +497,15 @@ async def _embed_document_batch(
         _log_voyage_error(response)
         response.raise_for_status()
         vectors = _parse_embedding_vectors(response.json(), expected_count=len(batch))
-        if attempt_id is not None:
-            await try_complete_attempt(
-                attempt_id,
-                context=LlmAttemptCompleteContext(
-                    wait_ms=int((time.monotonic() - attempt_started) * 1000),
-                    http_status=response.status_code,
-                ),
+        wait_ms = int((time.monotonic() - attempt_started) * 1000)
+        if recorder is not None and attempt_allocator is not None:
+            await _record_embed_attempt_success(
+                recorder=recorder,
+                attempt_allocator=attempt_allocator,
+                model=model,
+                batch_size=len(batch),
+                wait_ms=wait_ms,
+                http_status=response.status_code,
             )
         return vectors
     except (
@@ -407,13 +516,14 @@ async def _embed_document_batch(
         RuntimeError,
         OSError,
     ) as exc:
-        if attempt_id is not None:
-            await try_fail_attempt(
-                attempt_id,
-                context=_embed_attempt_fail_context(
-                    exc,
-                    wait_ms=int((time.monotonic() - attempt_started) * 1000),
-                ),
+        wait_ms = int((time.monotonic() - attempt_started) * 1000)
+        if recorder is not None and attempt_allocator is not None:
+            await _record_embed_attempt_failure(
+                recorder=recorder,
+                attempt_allocator=attempt_allocator,
+                model=model,
+                batch_size=len(batch),
+                wait_ms=wait_ms,
                 exc=exc,
             )
         raise

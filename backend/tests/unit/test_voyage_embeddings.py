@@ -136,6 +136,25 @@ async def test_embed_texts_logs_voyage_error_body():
     assert logger_mock.error.call_args.args[0] == "voyage_embeddings_request_failed"
 
 
+def test_mean_pool_vectors_averages_rows():
+    pooled = voyage_embeddings._mean_pool_vectors([[1.0, 3.0], [3.0, 5.0]])
+    assert pooled == [2.0, 4.0]
+
+
+def test_split_text_to_estimated_token_parts_splits_large_input():
+    text = "a" * 100
+    parts = voyage_embeddings._split_text_to_estimated_token_parts(text, token_budget=10)
+    assert len(parts) > 1
+    assert "".join(parts) == text
+
+
+def test_split_text_to_estimated_token_parts_preserves_utf8():
+    text = ("你" * 30) + ("🙂" * 30)
+    parts = voyage_embeddings._split_text_to_estimated_token_parts(text, token_budget=8)
+    assert len(parts) > 1
+    assert "".join(parts) == text
+
+
 def test_estimate_text_tokens_uses_utf8_byte_length():
     ascii_text = "a" * 8
     cjk_text = "你" * 4
