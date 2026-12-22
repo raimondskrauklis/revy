@@ -8,6 +8,7 @@ from app.constants.model_registry import (
     BEDROCK_CATALOG_EXAMPLES,
     MOONSHOT_REVIEWER_CATALOG,
     PLATFORM_MODEL_DEFAULTS,
+    RDI_REVIEWER_CATALOG,
     ModelCatalogEntry,
     normalize_provider_slug,
 )
@@ -25,6 +26,29 @@ def _moonshot_reviewer_entries() -> list[ModelCatalogEntry]:
     if not settings.moonshot_api_key or not settings.moonshot_api_key.strip():
         return []
     return list(MOONSHOT_REVIEWER_CATALOG)
+
+
+def _rdi_reviewer_entries() -> list[ModelCatalogEntry]:
+    if not settings.effective_rdi_api_key:
+        return []
+    return [
+        *RDI_REVIEWER_CATALOG,
+        ModelCatalogEntry(
+            provider="rdi",
+            model_id=settings.revy_rdi_model_standard,
+            display_name="DeepSeek V4.1 Flash (RDI)",
+        ),
+        ModelCatalogEntry(
+            provider="rdi",
+            model_id=settings.revy_rdi_model_deep,
+            display_name="DeepSeek V4.1 Flash (RDI)",
+        ),
+        ModelCatalogEntry(
+            provider="rdi",
+            model_id=settings.revy_rdi_model_critical,
+            display_name="DeepSeek V4.1 Flash (RDI)",
+        ),
+    ]
 
 
 def _rtu_reviewer_entries() -> list[ModelCatalogEntry]:
@@ -85,6 +109,23 @@ def _rtu_judge_entries() -> list[ModelCatalogEntry]:
     ]
 
 
+def _rdi_judge_entries() -> list[ModelCatalogEntry]:
+    if settings.effective_judge_provider != "rdi":
+        return []
+    if not settings.effective_rdi_api_key:
+        return []
+    model_id = (settings.revy_rdi_model_judge or "").strip()
+    if not model_id:
+        model_id = RDI_REVIEWER_CATALOG[0].model_id
+    return [
+        ModelCatalogEntry(
+            provider="rdi",
+            model_id=model_id,
+            display_name="DeepSeek V4.1 Flash (RDI)",
+        )
+    ]
+
+
 def _anthropic_judge_entries() -> list[ModelCatalogEntry]:
     if settings.effective_judge_provider != "anthropic":
         return []
@@ -138,6 +179,7 @@ def _entries_for_role(role: ModelRole) -> list[ModelCatalogEntry]:
         ModelRole.reviewer_critical,
     ):
         entries = [
+            *_rdi_reviewer_entries(),
             *_rtu_reviewer_entries(),
             *_moonshot_reviewer_entries(),
             *_anthropic_reviewer_entries(),
@@ -153,7 +195,12 @@ def _entries_for_role(role: ModelRole) -> list[ModelCatalogEntry]:
 
     if role == ModelRole.judge:
         return _dedupe_entries(
-            [*_rtu_judge_entries(), *_anthropic_judge_entries(), *_bedrock_judge_entries()]
+            [
+                *_rdi_judge_entries(),
+                *_rtu_judge_entries(),
+                *_anthropic_judge_entries(),
+                *_bedrock_judge_entries(),
+            ]
         )
 
     return []

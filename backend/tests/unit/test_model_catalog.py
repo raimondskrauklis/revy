@@ -96,3 +96,50 @@ def test_catalog_region_for_provider_normalizes_bedrock_slug():
         mock_settings.aws_region = "eu-west-1"
         assert catalog_region_for_provider(" Bedrock ") == "eu-west-1"
         assert catalog_region_for_provider("moonshot") is None
+
+
+def test_build_model_catalog_includes_rdi_when_configured():
+    with patch("app.services.model_catalog.settings") as mock_settings:
+        mock_settings.moonshot_api_key = None
+        mock_settings.effective_rtu_api_key = None
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        mock_settings.anthropic_api_key = None
+        mock_settings.bedrock_enabled.return_value = False
+        mock_settings.effective_judge_provider = "rdi"
+        mock_settings.revy_rdi_model_standard = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_deep = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_critical = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_judge = "deepseek-v41-flash"
+        catalog = build_model_catalog()
+    assert any(
+        item.provider == "rdi" and item.model_id == "deepseek-v41-flash"
+        for item in catalog[ModelRole.reviewer_standard.value]
+    )
+    assert any(
+        item.provider == "rdi" and item.model_id == "deepseek-v41-flash"
+        for item in catalog[ModelRole.judge.value]
+    )
+
+
+def test_is_valid_catalog_entry_accepts_rdi_model():
+    with patch("app.services.model_catalog.settings") as mock_settings:
+        mock_settings.moonshot_api_key = None
+        mock_settings.effective_rtu_api_key = None
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        mock_settings.anthropic_api_key = None
+        mock_settings.bedrock_enabled.return_value = False
+        mock_settings.effective_judge_provider = "rdi"
+        mock_settings.revy_rdi_model_standard = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_deep = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_critical = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_judge = "deepseek-v41-flash"
+        assert is_valid_catalog_entry(
+            role=ModelRole.reviewer_standard,
+            provider="rdi",
+            model_id="deepseek-v41-flash",
+        )
+        assert is_valid_catalog_entry(
+            role=ModelRole.judge,
+            provider="rdi",
+            model_id="deepseek-v41-flash",
+        )

@@ -30,12 +30,15 @@ async def call_review_llm(
             model_id=model_ref.model_id,
             timeout_seconds=timeout_seconds,
         )
-    if provider in {"moonshot", "rtu"}:
+    if provider in {"moonshot", "rtu", "rdi"}:
         api_url = None
         api_key = None
         if provider == "rtu":
             api_url = settings.rtu_chat_completions_url
             api_key = settings.effective_rtu_api_key
+        elif provider == "rdi":
+            api_url = settings.rdi_chat_completions_url
+            api_key = settings.effective_rdi_api_key
         return await moonshot_review.complete_review(
             client,
             profile=profile,
@@ -80,6 +83,16 @@ async def call_judge_llm(
             system_prompt=system_prompt,
             messages_url=settings.rtu_messages_url,
             api_key=settings.effective_rtu_api_key,
+        )
+    if provider == "rdi":
+        return await moonshot_review.judge_finding(
+            client,
+            user_prompt=user_prompt,
+            model_id=model_ref.model_id,
+            timeout_seconds=timeout_seconds,
+            system_prompt=system_prompt,
+            api_url=settings.rdi_chat_completions_url,
+            api_key=settings.effective_rdi_api_key,
         )
     if provider == "anthropic":
         return await anthropic_review.judge_finding(

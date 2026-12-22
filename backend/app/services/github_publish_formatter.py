@@ -1689,7 +1689,7 @@ async def build_pr_review_comment_with_model(
 
     prompt = _build_issue_comment_user_prompt(ctx)
     provider = settings.effective_reviewer_provider
-    if provider not in {"moonshot", "rtu"}:
+    if provider not in {"moonshot", "rtu", "rdi"}:
         return fallback, None, None
     model_id = settings.revy_reviewer_model_for_profile("standard")
     api_url = None
@@ -1697,6 +1697,9 @@ async def build_pr_review_comment_with_model(
     if provider == "rtu":
         api_url = settings.rtu_chat_completions_url
         api_key = settings.effective_rtu_api_key
+    elif provider == "rdi":
+        api_url = settings.rdi_chat_completions_url
+        api_key = settings.effective_rdi_api_key
     recorder = None
     if ctx.pipeline_run_id is not None and ctx.review_run_id is not None:
         recorder = LlmAttemptStartContext(

@@ -400,3 +400,138 @@ def test_chat_completion_body_json_response_false_omits_response_format():
     )
     assert "response_format" not in body
     assert body["temperature"] == 0.2
+
+
+def test_chat_completion_body_deepseek_uses_max_tokens_and_rdi_budget():
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_rdi_max_tokens = 65536
+        body = _chat_completion_body(
+            model="deepseek-v41-flash",
+            profile="standard",
+            messages=[{"role": "user", "content": "x"}],
+        )
+    assert body["max_tokens"] == 65536
+    assert body["temperature"] == 0.2
+    assert "max_completion_tokens" not in body
+    assert body["response_format"] == {"type": "json_object"}
+
+
+def test_chat_completion_body_deepseek_recovery_uses_larger_budget():
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_rdi_max_tokens = 65536
+        body = _chat_completion_body(
+            model="deepseek-v41-flash",
+            profile="standard",
+            messages=[{"role": "user", "content": "x"}],
+            recover_truncation=True,
+        )
+    assert body["max_tokens"] == 131072
+
+
+def test_can_retry_with_larger_budget_accepts_deepseek_below_cap():
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_rdi_max_tokens = 65536
+        assert can_retry_with_larger_budget("deepseek-v41-flash")
+        mock_settings.revy_rdi_max_tokens = 131072
+        assert not can_retry_with_larger_budget("deepseek-v41-flash")
+
+
+@pytest.mark.asyncio
+async def test_judge_finding_rdi_uses_chat_completions_and_records_usage():
+    payload = {
+        "model": "deepseek-v41-flash",
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"content": json.dumps({"outcome": "upheld", "notes": "ok"})},
+            }
+        ],
+        "usage": {"prompt_tokens": 120, "completion_tokens": 40},
+    }
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status = MagicMock()
+    response.json.return_value = payload
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=response)
+
+    from app.integrations import moonshot_review
+    from app.integrations.judge_transport import (
+        get_judge_transport_log_fields,
+        judge_raw_response_with_usage,
+        judge_token_usage_from_transport,
+    )
+
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        mock_settings.rdi_chat_completions_url = "https://llm.rdi.services/v1/chat/completions"
+        mock_settings.revy_rdi_model_judge = "deepseek-v41-flash"
+        mock_settings.revy_rdi_max_tokens = 65536
+        mock_settings.revy_revision_llm_http_timeout_seconds.return_value = 60.0
+        result = await moonshot_review.judge_finding(
+            client,
+            user_prompt="judge this",
+            model_id="deepseek-v41-flash",
+            api_url="https://llm.rdi.services/v1/chat/completions",
+            api_key="rdi-key",
+            timeout_seconds=30.0,
+        )
+
+    assert result["outcome"] == "upheld"
+    assert client.post.call_args.args[0] == "https://llm.rdi.services/v1/chat/completions"
+    assert client.post.call_args.kwargs["headers"]["Authorization"] == "Bearer rdi-key"
+    body = client.post.call_args.kwargs["json"]
+    assert body["model"] == "deepseek-v41-flash"
+    assert body["max_tokens"] == 65536
+    assert body["response_format"] == {"type": "json_object"}
+    transport = get_judge_transport_log_fields()
+    assert transport["profile"] == "rdi"
+    assert transport["input_tokens"] == 120
+    assert transport["output_tokens"] == 40
+    assert judge_token_usage_from_transport() == (120, 40)
+    assert judge_raw_response_with_usage(result)["usage"] == {
+        "input_tokens": 120,
+        "output_tokens": 40,
+    }
+
+
+@pytest.mark.asyncio
+async def test_judge_finding_rdi_empty_content_raises_parse_error():
+    payload = {
+        "choices": [
+            {
+                "finish_reason": "stop",
+                "message": {"content": "", "reasoning_content": "thoughts"},
+            }
+        ],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    }
+    response = MagicMock()
+    response.status_code = 200
+    response.raise_for_status = MagicMock()
+    response.json.return_value = payload
+    client = AsyncMock(spec=httpx.AsyncClient)
+    client.post = AsyncMock(return_value=response)
+
+    from app.integrations import moonshot_review
+    from app.integrations.judge_llm_errors import JudgeParseError
+    from app.integrations.judge_transport import get_judge_transport_log_fields
+
+    with (
+        patch("app.integrations.moonshot_review.settings") as mock_settings,
+        pytest.raises(JudgeParseError) as exc_info,
+    ):
+        mock_settings.revy_rdi_max_tokens = 65536
+        await moonshot_review.judge_finding(
+            client,
+            user_prompt="judge this",
+            model_id="deepseek-v41-flash",
+            api_url="https://llm.rdi.services/v1/chat/completions",
+            api_key="rdi-key",
+            timeout_seconds=30.0,
+        )
+
+    assert exc_info.value.code == "judge_empty_text"
+    transport = get_judge_transport_log_fields()
+    assert transport["parse_error"] == "judge_empty_text"
+    assert transport["input_tokens"] == 10
