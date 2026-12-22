@@ -1987,3 +1987,32 @@ def test_issue_comment_meets_product_bar_requires_pr_summary_when_rollup_present
         "**Confidence score:** 4/5 — Score is moderated.\n\n### PR summary (lifetime)\n\n- **Raised on PR:** 3\n",
     )
     assert _issue_comment_meets_product_bar(with_summary, ctx) is True
+
+
+@pytest.mark.asyncio
+async def test_build_pr_review_comment_rdi_passes_chat_completions_url_and_key():
+    from app.services.github_publish_formatter import build_pr_review_comment
+
+    groups = [_group(severity=FindingSeverity.warning)]
+    ctx = _ctx(groups)
+    complete = AsyncMock(return_value="## Revy code review\n\nthin")
+
+    with patch("app.services.github_publish_formatter.settings") as mock_settings:
+        mock_settings.reviewer_llm_enabled.return_value = True
+        mock_settings.effective_reviewer_provider = "rdi"
+        mock_settings.revy_revision_timeout_standard_seconds = 60
+        mock_settings.revy_reviewer_model_for_profile.return_value = "deepseek-v41-flash"
+        mock_settings.rdi_chat_completions_url = "https://llm.rdi.services/v1/chat/completions"
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        mock_settings.app_public_url = "https://app.revy.dev"
+        with patch(
+            "app.services.github_publish_formatter.moonshot_review.complete_issue_comment_markdown",
+            complete,
+        ):
+            await build_pr_review_comment(ctx)
+
+    complete.assert_awaited()
+    kwargs = complete.await_args.kwargs
+    assert kwargs["api_url"] == "https://llm.rdi.services/v1/chat/completions"
+    assert kwargs["api_key"] == "rdi-key"
+    assert kwargs["model_id"] == "deepseek-v41-flash"

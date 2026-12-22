@@ -1009,7 +1009,7 @@ async def _call_llm(
         else float(settings.revy_revision_llm_http_timeout_seconds(profile))
     )
     # OpenAI-compatible calls record their own response metadata in the client.
-    client_records_attempt = model_ref.provider.strip().lower() in {"moonshot", "rtu"}
+    client_records_attempt = model_ref.provider.strip().lower() in {"moonshot", "rtu", "rdi"}
     attempt_id = None
     if recorder is not None and not client_records_attempt:
         attempt_id = await start_attempt(recorder)
@@ -1229,7 +1229,7 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
                 review_duration_ms += int((time.monotonic() - attempt_started) * 1000)
                 if (
                     attempt != 0
-                    or model_ref.provider not in {"rtu", "moonshot"}
+                    or model_ref.provider not in {"rtu", "moonshot", "rdi"}
                     or not moonshot_review.can_retry_with_larger_budget(model_ref.model_id)
                 ):
                     raise

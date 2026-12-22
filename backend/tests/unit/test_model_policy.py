@@ -559,3 +559,125 @@ async def test_resolve_workspace_override_invalid_rejected():
         pytest.raises(ValidationError),
     ):
         await resolve_model(session, workspace_id, ModelRole.judge)
+
+
+@pytest.mark.asyncio
+async def test_resolve_rdi_platform_defaults():
+    session = AsyncMock()
+    session.scalar = AsyncMock(return_value=None)
+    workspace_id = uuid.uuid4()
+    with patch("app.services.model_policy.settings") as mock_settings:
+        mock_settings.effective_reviewer_provider = "rdi"
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        mock_settings.revy_rdi_model_standard = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_deep = "deepseek-v41-flash"
+        mock_settings.revy_rdi_model_critical = "deepseek-v41-flash"
+        mock_settings.effective_judge_provider = "rdi"
+        mock_settings.revy_rdi_model_judge = "deepseek-v41-flash"
+
+        reviewer = await resolve_model(session, workspace_id, ModelRole.reviewer_standard)
+        deep = await resolve_model(session, workspace_id, ModelRole.reviewer_deep)
+        critical = await resolve_model(session, workspace_id, ModelRole.reviewer_critical)
+        judge = await resolve_model(session, workspace_id, ModelRole.judge)
+
+    assert reviewer == ModelRef(provider="rdi", model_id="deepseek-v41-flash")
+    assert deep == ModelRef(provider="rdi", model_id="deepseek-v41-flash")
+    assert critical == judge == ModelRef(provider="rdi", model_id="deepseek-v41-flash")
+
+
+def test_rdi_urls_normalize_origin_with_or_without_v1():
+    for base in ("https://llm.rdi.services", "https://llm.rdi.services/v1"):
+        settings = _test_settings(rdi_api_base=base)
+        assert settings.rdi_chat_completions_url == "https://llm.rdi.services/v1/chat/completions"
+
+
+def test_reviewer_and_judge_llm_enabled_rdi_uses_rdi_key():
+    settings = _test_settings(
+        rdi_api_key="rdi-key",
+        revy_reviewer_provider="rdi",
+        revy_judge_provider="rdi",
+    )
+    assert settings.reviewer_llm_enabled() is True
+    assert settings.judge_llm_enabled() is True
+    assert settings.effective_rdi_api_key == "rdi-key"
+
+
+def test_rdi_disabled_without_key():
+    settings = _test_settings(
+        revy_reviewer_provider="rdi",
+        revy_judge_provider="rdi",
+        rdi_api_key="",
+        rtu_api_key="rtu-key",
+    )
+    assert settings.reviewer_llm_enabled() is False
+    assert settings.judge_llm_enabled() is False
+
+
+def test_rdi_max_tokens_default_and_clamp():
+    fields = Settings.model_fields
+    assert fields["revy_rdi_max_tokens"].default == 65536
+    settings = _test_settings(revy_rdi_max_tokens=999_999)
+    assert settings.revy_rdi_max_tokens == 131_072
+
+
+@pytest.mark.asyncio
+async def test_dispatch_passes_rdi_url_and_key_for_review():
+    from app.integrations.llm_dispatch import call_review_llm
+
+    client = AsyncMock()
+    model_ref = ModelRef(provider="rdi", model_id="deepseek-v41-flash")
+    with patch("app.integrations.llm_dispatch.settings") as mock_settings:
+        mock_settings.rdi_chat_completions_url = "https://llm.rdi.services/v1/chat/completions"
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        with patch(
+            "app.integrations.llm_dispatch.moonshot_review.complete_review",
+            AsyncMock(return_value="{}"),
+        ) as complete_mock:
+            await call_review_llm(
+                client,
+                model_ref=model_ref,
+                profile="standard",
+                user_prompt="prompt",
+                timeout_seconds=30.0,
+            )
+    complete_mock.assert_awaited_once_with(
+        client,
+        profile="standard",
+        user_prompt="prompt",
+        model_id="deepseek-v41-flash",
+        timeout_seconds=30.0,
+        api_url="https://llm.rdi.services/v1/chat/completions",
+        api_key="rdi-key",
+        recorder=None,
+        recover_truncation=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_passes_rdi_url_and_key_for_judge():
+    from app.integrations.llm_dispatch import call_judge_llm
+
+    client = AsyncMock()
+    model_ref = ModelRef(provider="rdi", model_id="deepseek-v41-flash")
+    with patch("app.integrations.llm_dispatch.settings") as mock_settings:
+        mock_settings.rdi_chat_completions_url = "https://llm.rdi.services/v1/chat/completions"
+        mock_settings.effective_rdi_api_key = "rdi-key"
+        with patch(
+            "app.integrations.llm_dispatch.moonshot_review.judge_finding",
+            AsyncMock(return_value={"outcome": "upheld"}),
+        ) as judge_mock:
+            await call_judge_llm(
+                client,
+                model_ref=model_ref,
+                user_prompt="prompt",
+                timeout_seconds=30.0,
+            )
+    judge_mock.assert_awaited_once_with(
+        client,
+        user_prompt="prompt",
+        model_id="deepseek-v41-flash",
+        timeout_seconds=30.0,
+        system_prompt=None,
+        api_url="https://llm.rdi.services/v1/chat/completions",
+        api_key="rdi-key",
+    )

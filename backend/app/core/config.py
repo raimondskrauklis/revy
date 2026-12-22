@@ -112,6 +112,16 @@ class Settings(BaseSettings):
     revy_rtu_model_deep: str = "azure_ai/claude-opus-5-5"
     revy_rtu_model_critical: str = "azure_ai/claude-opus-5-5"
     revy_rtu_model_judge: str = "azure_ai/claude-opus-5-5"
+    # RDI LiteLLM proxy (OpenAI-compatible /v1/chat/completions — reviewer, judge, publish).
+    rdi_api_base: str = "https://llm.rdi.services/v1"
+    rdi_api_key: str | None = None
+    revy_rdi_model_standard: str = "deepseek-v41-flash"
+    revy_rdi_model_deep: str = "deepseek-v41-flash"
+    revy_rdi_model_critical: str = "deepseek-v41-flash"
+    revy_rdi_model_judge: str = "deepseek-v41-flash"
+    # DeepSeek-V4.1-Flash spends reasoning tokens before visible content.
+    # Self-hosted on kp-ai (262144 context) — no third-party 32k cap.
+    revy_rdi_max_tokens: int = 65536
     # Direct Anthropic Messages API (api.anthropic.com) — switch-back only.
     revy_anthropic_model: str = "claude-sonnet-5"
     revy_judge_structured_output: bool = False
@@ -184,6 +194,18 @@ class Settings(BaseSettings):
         if clamped != value:
             logger.warning(
                 "revy_moonshot_max_completion_tokens=%s clamped to %s (allowed range 16000-131072)",
+                value,
+                clamped,
+            )
+        return clamped
+
+    @field_validator("revy_rdi_max_tokens", mode="after")
+    @classmethod
+    def _clamp_rdi_max_tokens(cls, value: int) -> int:
+        clamped = max(8_000, min(131_072, value))
+        if clamped != value:
+            logger.warning(
+                "revy_rdi_max_tokens=%s clamped to %s (allowed range 8000-131072)",
                 value,
                 clamped,
             )
@@ -317,6 +339,22 @@ class Settings(BaseSettings):
         return value or None
 
     @property
+    def rdi_api_origin(self) -> str:
+        base = (self.rdi_api_base or "https://llm.rdi.services/v1").strip().rstrip("/")
+        if base.endswith("/v1"):
+            return base[: -len("/v1")].rstrip("/")
+        return base
+
+    @property
+    def rdi_chat_completions_url(self) -> str:
+        return f"{self.rdi_api_origin}/v1/chat/completions"
+
+    @property
+    def effective_rdi_api_key(self) -> str | None:
+        value = (self.rdi_api_key or "").strip()
+        return value or None
+
+    @property
     def effective_anthropic_gateway_judge_model(self) -> str | None:
         value = (self.revy_anthropic_gateway_model or "").strip()
         return value or None
@@ -352,6 +390,8 @@ class Settings(BaseSettings):
             return bool(self.moonshot_api_key and self.moonshot_api_key.strip())
         if provider == "rtu":
             return bool(self.effective_rtu_api_key)
+        if provider == "rdi":
+            return bool(self.effective_rdi_api_key)
         if provider == "anthropic":
             return self.anthropic_direct_enabled
         if provider == "bedrock":
@@ -364,6 +404,8 @@ class Settings(BaseSettings):
         provider = self.effective_judge_provider
         if provider == "rtu":
             return bool(self.effective_rtu_api_key)
+        if provider == "rdi":
+            return bool(self.effective_rdi_api_key)
         if provider == "anthropic":
             return self.anthropic_direct_enabled
         if provider == "bedrock":
@@ -407,10 +449,20 @@ class Settings(BaseSettings):
             return self.revy_rtu_model_critical
         return self.revy_rtu_model_standard
 
+    def revy_rdi_model_for_profile(self, profile: str) -> str:
+        normalized = (profile or self.revy_default_review_profile).strip().lower()
+        if normalized == "deep":
+            return self.revy_rdi_model_deep
+        if normalized == "critical":
+            return self.revy_rdi_model_critical
+        return self.revy_rdi_model_standard
+
     def revy_reviewer_model_for_profile(self, profile: str) -> str:
         provider = self.effective_reviewer_provider
         if provider == "rtu":
             return self.revy_rtu_model_for_profile(profile)
+        if provider == "rdi":
+            return self.revy_rdi_model_for_profile(profile)
         if provider == "anthropic":
             return self.revy_anthropic_model
         if provider == "bedrock":

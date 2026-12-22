@@ -2,6 +2,7 @@
 """Moonshot Kimi review client — R4 (OpenAI-compatible chat completions)."""
 from __future__ import annotations
 
+import json
 import time
 
 import httpx
@@ -10,7 +11,16 @@ from app.constants.enums import GitHubReviewRunFailureClass
 from app.core.config import settings
 from app.core.exceptions import ServiceUnavailableError
 from app.core.logging import get_logger
-from app.integrations.judge_llm_errors import parse_llm_json_object
+from app.integrations.judge_llm_errors import (
+    JudgeParseError,
+    parse_judge_payload,
+    parse_llm_json_object,
+    truncate_judge_response_text,
+)
+from app.integrations.judge_transport import (
+    _set_judge_transport_context,
+    record_judge_transport_failure,
+)
 from app.services.llm_call_recorder import (
     LlmAttemptCompleteContext,
     LlmAttemptFailContext,
@@ -76,6 +86,13 @@ _K2_THINKING_MODEL_PREFIXES = (
     "kimi-k2.6",
     "kimi-k2.5",
 )
+# Self-hosted DeepSeek on kp-ai (262144 context) — no third-party 32k cap.
+_RDI_RECOVERY_BUDGET = 131_072
+_DEEPSEEK_MODEL_PREFIXES = (
+    "deepseek-v41",
+    "deepseek-v4",
+    "deepseek",
+)
 
 
 def _normalized_model_id(model_id: str) -> str:
@@ -100,6 +117,11 @@ def _uses_claude_chat_params(model: str) -> bool:
     return _model_basename(model).startswith("claude-")
 
 
+def _uses_deepseek_params(model: str) -> bool:
+    basename = _model_basename(model)
+    return any(basename.startswith(prefix) for prefix in _DEEPSEEK_MODEL_PREFIXES)
+
+
 def _reasoning_effort_for_profile(profile: str) -> str:
     normalized = (profile or "standard").strip().lower()
     if normalized == "critical":
@@ -115,6 +137,8 @@ class LlmResponseTruncatedError(ServiceUnavailableError):
 
 
 def can_retry_with_larger_budget(model: str) -> bool:
+    if _uses_deepseek_params(model):
+        return settings.revy_rdi_max_tokens < _RDI_RECOVERY_BUDGET
     return (
         _uses_k2_thinking_params(model)
         and settings.revy_moonshot_max_completion_tokens < _K2_RECOVERY_BUDGET
@@ -155,6 +179,13 @@ def _chat_completion_body(
         # K2 thinking: reasoning_content + content share budget; API default ~1024 when omitted.
         budget = settings.revy_moonshot_max_completion_tokens
         body["max_completion_tokens"] = max(budget, _K2_RECOVERY_BUDGET) if recover_truncation else budget
+        return body
+    if _uses_deepseek_params(model):
+        # Self-hosted DeepSeek spends reasoning tokens before visible content.
+        # RDI LiteLLM proxy maps max_completion_tokens incorrectly -> use max_tokens.
+        budget = settings.revy_rdi_max_tokens
+        body["max_tokens"] = max(budget, _RDI_RECOVERY_BUDGET) if recover_truncation else budget
+        body["temperature"] = 0.2
         return body
     if _uses_claude_chat_params(model):
         # RTU: "does not support temperature=0.2. Only temperature=1 is supported."
@@ -431,6 +462,110 @@ async def complete_issue_comment_markdown(
         api_url=api_url,
         api_key=api_key,
     )
+
+
+async def judge_finding(
+    client: httpx.AsyncClient,
+    *,
+    user_prompt: str,
+    model_id: str | None = None,
+    timeout_seconds: float | None = None,
+    system_prompt: str | None = None,
+    api_url: str | None = None,
+    api_key: str | None = None,
+) -> dict:
+    """OpenAI-compatible judge completion — used by the RDI provider."""
+    from app.integrations.anthropic_review import JUDGE_SYSTEM_PROMPT
+
+    _set_judge_transport_context({})
+    key = (api_key or "").strip() or (settings.effective_rdi_api_key or "")
+    if not key:
+        raise ServiceUnavailableError(
+            message="Judge LLM API is not configured",
+            error_code="llm_disabled",
+        )
+    model = _normalized_model_id(model_id or settings.revy_rdi_model_judge)
+    url = (api_url or "").strip() or settings.rdi_chat_completions_url
+    timeout = timeout_seconds or settings.revy_revision_llm_http_timeout_seconds("standard")
+    transport_base: dict[str, object] = {
+        "profile": "rdi",
+        "chat_completions_url": url,
+        "model_id": model,
+    }
+    body = _chat_completion_body(
+        model=model,
+        profile="standard",
+        messages=[
+            {"role": "system", "content": system_prompt or JUDGE_SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        json_response=True,
+    )
+    logger.info("judge_llm_request_started", extra=transport_base)
+    started = time.perf_counter()
+    try:
+        response = await client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            json=body,
+            timeout=timeout,
+        )
+        _log_moonshot_error(response, model=model)
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ServiceUnavailableError) as exc:
+        record_judge_transport_failure(transport_base, started=started, exc=exc)
+        raise
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        exc = ServiceUnavailableError(
+            message="Moonshot review response invalid",
+            error_code="llm_error",
+            details={
+                "response_body_preview": truncate_judge_response_text(json.dumps(data)),
+            },
+        )
+        record_judge_transport_failure(transport_base, started=started, exc=exc)
+        raise exc
+    first = choices[0]
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    usage_fields: dict[str, int] = {}
+    input_tokens = _token_count(usage, "prompt_tokens")
+    output_tokens = _token_count(usage, "completion_tokens")
+    if input_tokens is not None:
+        usage_fields["input_tokens"] = input_tokens
+    if output_tokens is not None:
+        usage_fields["output_tokens"] = output_tokens
+    try:
+        text = _extract_message_content(first, model=model)
+    except ServiceUnavailableError as exc:
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        transport_fields = {
+            **transport_base,
+            "duration_ms": duration_ms,
+            "response_chars": 0,
+            "parse_error": "judge_empty_text",
+            "content_block_types": [],
+            **usage_fields,
+        }
+        _set_judge_transport_context(transport_fields)
+        raise JudgeParseError(
+            "judge_empty_text",
+            response_text=truncate_judge_response_text(json.dumps(data)),
+        ) from exc
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    transport_fields = {
+        **transport_base,
+        "duration_ms": duration_ms,
+        "response_chars": len(text),
+        **usage_fields,
+    }
+    _set_judge_transport_context(transport_fields)
+    logger.info("judge_llm_request_completed", extra=transport_fields)
+    return parse_judge_payload(text)
 
 
 def parse_review_json(raw: str) -> list[dict]:
