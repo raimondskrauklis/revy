@@ -199,6 +199,19 @@ class Settings(BaseSettings):
             )
         return clamped
 
+    @field_validator(
+        "revy_rdi_model_standard",
+        "revy_rdi_model_deep",
+        "revy_rdi_model_critical",
+        "revy_rdi_model_judge",
+        mode="before",
+    )
+    @classmethod
+    def _strip_rdi_model_quotes(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().strip('"').strip("'")
+        return value
+
     @field_validator("revy_rdi_max_tokens", mode="after")
     @classmethod
     def _clamp_rdi_max_tokens(cls, value: int) -> int:

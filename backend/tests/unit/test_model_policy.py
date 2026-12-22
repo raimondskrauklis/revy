@@ -613,6 +613,17 @@ def test_rdi_disabled_without_key():
     assert settings.judge_llm_enabled() is False
 
 
+def test_rdi_model_env_quotes_are_stripped():
+    settings = _test_settings(
+        revy_rdi_model_standard='"deepseek-v41-flash-midle[context=512k]"',
+        revy_rdi_model_deep="'deepseek-v41-flash-deep[context=512k]'",
+        revy_rdi_model_critical="  deepseek-v41-flash-deep[context=512k]  ",
+    )
+    assert settings.revy_rdi_model_standard == "deepseek-v41-flash-midle[context=512k]"
+    assert settings.revy_rdi_model_deep == "deepseek-v41-flash-deep[context=512k]"
+    assert settings.revy_rdi_model_critical == "deepseek-v41-flash-deep[context=512k]"
+
+
 def test_rdi_max_tokens_default_and_clamp():
     fields = Settings.model_fields
     assert fields["revy_rdi_max_tokens"].default == 65536
