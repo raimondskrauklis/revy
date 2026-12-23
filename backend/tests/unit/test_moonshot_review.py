@@ -411,7 +411,8 @@ def test_chat_completion_body_deepseek_uses_max_tokens_and_rdi_budget():
             messages=[{"role": "user", "content": "x"}],
         )
     assert body["max_tokens"] == 65536
-    assert body["temperature"] == 0.2
+    assert body["temperature"] == 1.0
+    assert body["top_p"] == 0.95
     assert "max_completion_tokens" not in body
     assert body["response_format"] == {"type": "json_object"}
 

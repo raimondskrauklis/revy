@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     revy_rdi_model_critical: str = "deepseek-v41-flash"
     revy_rdi_model_judge: str = "deepseek-v41-flash"
     # DeepSeek-V4.1-Flash spends reasoning tokens before visible content.
-    # Self-hosted on kp-ai (262144 context) — no third-party 32k cap.
+    # Self-hosted on kp-ai (512K / 524288 context) — no third-party 32k cap.
     revy_rdi_max_tokens: int = 65536
     # Direct Anthropic Messages API (api.anthropic.com) — switch-back only.
     revy_anthropic_model: str = "claude-sonnet-5"

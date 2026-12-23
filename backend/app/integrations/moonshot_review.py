@@ -86,7 +86,7 @@ _K2_THINKING_MODEL_PREFIXES = (
     "kimi-k2.6",
     "kimi-k2.5",
 )
-# Self-hosted DeepSeek on kp-ai (262144 context) — no third-party 32k cap.
+# Self-hosted DeepSeek on kp-ai (512K / 524288 context) — no third-party 32k cap.
 _RDI_RECOVERY_BUDGET = 131_072
 _DEEPSEEK_MODEL_PREFIXES = (
     "deepseek-v41",
@@ -185,11 +185,16 @@ def _chat_completion_body(
         # RDI LiteLLM proxy maps max_completion_tokens incorrectly -> use max_tokens.
         budget = settings.revy_rdi_max_tokens
         body["max_tokens"] = max(budget, _RDI_RECOVERY_BUDGET) if recover_truncation else budget
-        body["temperature"] = 0.2
+        # DeepSeek guidance: temperature=1.0, top_p=0.95. The legacy 0.2 value was
+        # Moonshot's setting and must not be reused here (keep it only for Moonshot).
+        body["temperature"] = 1.0
+        body["top_p"] = 0.95
         return body
     if _uses_claude_chat_params(model):
         # RTU: "does not support temperature=0.2. Only temperature=1 is supported."
         return body
+    # Legacy Moonshot path keeps its original 0.2 temperature; do not silently
+    # change it when tuning DeepSeek (switch back to Moonshot needs 0.2).
     body["temperature"] = 0.2
     return body
 
