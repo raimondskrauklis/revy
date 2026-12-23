@@ -209,7 +209,15 @@ class Settings(BaseSettings):
     @classmethod
     def _strip_rdi_model_quotes(cls, value: object) -> object:
         if isinstance(value, str):
-            return value.strip().strip('"').strip("'")
+            cleaned = value.strip()
+            while cleaned:
+                if cleaned[0] in "\"'":
+                    cleaned = cleaned[1:].lstrip()
+                elif cleaned[-1] in "\"'":
+                    cleaned = cleaned[:-1].rstrip()
+                else:
+                    break
+            return cleaned
         return value
 
     @field_validator("revy_rdi_max_tokens", mode="after")

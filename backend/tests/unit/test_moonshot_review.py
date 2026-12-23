@@ -417,6 +417,19 @@ def test_chat_completion_body_deepseek_uses_max_tokens_and_rdi_budget():
     assert body["response_format"] == {"type": "json_object"}
 
 
+def test_chat_completion_body_deepseek_moonshot_provider_keeps_legacy_temperature():
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_rdi_max_tokens = 65536
+        body = _chat_completion_body(
+            model="deepseek-v41-flash",
+            profile="standard",
+            messages=[{"role": "user", "content": "x"}],
+            provider="moonshot",
+        )
+    assert body["temperature"] == 0.2
+    assert "top_p" not in body
+
+
 def test_chat_completion_body_deepseek_recovery_uses_larger_budget():
     with patch("app.integrations.moonshot_review.settings") as mock_settings:
         mock_settings.revy_rdi_max_tokens = 65536

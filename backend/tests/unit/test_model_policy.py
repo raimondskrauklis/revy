@@ -243,6 +243,7 @@ async def test_dispatch_passes_model_id_to_moonshot():
         api_key=None,
         recorder=None,
         recover_truncation=False,
+        provider="moonshot",
     )
 
 
@@ -276,6 +277,7 @@ async def test_dispatch_passes_rtu_url_and_key():
         api_key="rtu-key",
         recorder=None,
         recover_truncation=False,
+        provider="rtu",
     )
 
 
@@ -618,10 +620,12 @@ def test_rdi_model_env_quotes_are_stripped():
         revy_rdi_model_standard='"deepseek-v41-flash-midle[context=512k]"',
         revy_rdi_model_deep="'deepseek-v41-flash-deep[context=512k]'",
         revy_rdi_model_critical="  deepseek-v41-flash-deep[context=512k]  ",
+        revy_rdi_model_judge="  \"' deepseek-v41-flash-light[context=512k] '\"  ",
     )
     assert settings.revy_rdi_model_standard == "deepseek-v41-flash-midle[context=512k]"
     assert settings.revy_rdi_model_deep == "deepseek-v41-flash-deep[context=512k]"
     assert settings.revy_rdi_model_critical == "deepseek-v41-flash-deep[context=512k]"
+    assert settings.revy_rdi_model_judge == "deepseek-v41-flash-light[context=512k]"
 
 
 def test_rdi_max_tokens_default_and_clamp():
@@ -661,6 +665,7 @@ async def test_dispatch_passes_rdi_url_and_key_for_review():
         api_key="rdi-key",
         recorder=None,
         recover_truncation=False,
+        provider="rdi",
     )
 
 
