@@ -1730,6 +1730,7 @@ async def build_pr_review_comment_with_model(
                 recorder=recorder,
                 api_url=api_url,
                 api_key=api_key,
+                provider=provider,
             )
         text = normalize_llm_issue_comment(raw)
         if not text or _looks_like_json_wrapper(text):

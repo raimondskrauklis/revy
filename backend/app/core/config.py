@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     revy_rdi_model_critical: str = "deepseek-v41-flash"
     revy_rdi_model_judge: str = "deepseek-v41-flash"
     # DeepSeek-V4.1-Flash spends reasoning tokens before visible content.
-    # Self-hosted on kp-ai (262144 context) — no third-party 32k cap.
+    # Self-hosted on kp-ai (512K / 524288 context) — no third-party 32k cap.
     revy_rdi_max_tokens: int = 65536
     # Direct Anthropic Messages API (api.anthropic.com) — switch-back only.
     revy_anthropic_model: str = "claude-sonnet-5"
@@ -198,6 +198,22 @@ class Settings(BaseSettings):
                 clamped,
             )
         return clamped
+
+    @field_validator(
+        "revy_rdi_model_standard",
+        "revy_rdi_model_deep",
+        "revy_rdi_model_critical",
+        "revy_rdi_model_judge",
+        mode="before",
+    )
+    @classmethod
+    def _strip_rdi_model_quotes(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in "\"'":
+                cleaned = cleaned[1:-1].strip()
+            return cleaned
+        return value
 
     @field_validator("revy_rdi_max_tokens", mode="after")
     @classmethod

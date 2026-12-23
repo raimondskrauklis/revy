@@ -86,7 +86,7 @@ _K2_THINKING_MODEL_PREFIXES = (
     "kimi-k2.6",
     "kimi-k2.5",
 )
-# Self-hosted DeepSeek on kp-ai (262144 context) — no third-party 32k cap.
+# Self-hosted DeepSeek on kp-ai (512K / 524288 context) — no third-party 32k cap.
 _RDI_RECOVERY_BUDGET = 131_072
 _DEEPSEEK_MODEL_PREFIXES = (
     "deepseek-v41",
@@ -164,6 +164,7 @@ def _chat_completion_body(
     messages: list[dict[str, str]],
     json_response: bool = True,
     recover_truncation: bool = False,
+    provider: str,
 ) -> dict[str, object]:
     body: dict[str, object] = {
         "model": model,
@@ -185,11 +186,19 @@ def _chat_completion_body(
         # RDI LiteLLM proxy maps max_completion_tokens incorrectly -> use max_tokens.
         budget = settings.revy_rdi_max_tokens
         body["max_tokens"] = max(budget, _RDI_RECOVERY_BUDGET) if recover_truncation else budget
-        body["temperature"] = 0.2
+        if provider.strip().lower() == "moonshot":
+            # Moonshot-hosted model: keep the legacy 0.2 temperature.
+            body["temperature"] = 0.2
+        else:
+            # DeepSeek guidance: temperature=1.0, top_p=0.95 (RDI / self-hosted path).
+            body["temperature"] = 1.0
+            body["top_p"] = 0.95
         return body
     if _uses_claude_chat_params(model):
         # RTU: "does not support temperature=0.2. Only temperature=1 is supported."
         return body
+    # Legacy Moonshot path keeps its original 0.2 temperature; do not silently
+    # change it when tuning DeepSeek (switch back to Moonshot needs 0.2).
     body["temperature"] = 0.2
     return body
 
@@ -250,6 +259,7 @@ async def _complete_chat(
     recorder: LlmAttemptStartContext | None = None,
     api_url: str | None = None,
     api_key: str | None = None,
+    provider: str,
 ) -> str:
     if (api_url or "").strip():
         key = (api_key or "").strip()
@@ -283,6 +293,7 @@ async def _complete_chat(
         messages=messages,
         json_response=json_response,
         recover_truncation=recover_truncation,
+        provider=provider,
     )
     try:
         response = await client.post(
@@ -422,6 +433,7 @@ async def complete_review(
     api_key: str | None = None,
     recorder: LlmAttemptStartContext | None = None,
     recover_truncation: bool = False,
+    provider: str,
 ) -> str:
     return await _complete_chat(
         client,
@@ -435,6 +447,7 @@ async def complete_review(
         recorder=recorder,
         api_url=api_url,
         api_key=api_key,
+        provider=provider,
     )
 
 
@@ -448,6 +461,7 @@ async def complete_issue_comment_markdown(
     recorder: LlmAttemptStartContext | None = None,
     api_url: str | None = None,
     api_key: str | None = None,
+    provider: str,
 ) -> str:
     """OpenAI-compatible chat completion for Greptile-shaped PR issue comments — markdown only."""
     return await _complete_chat(
@@ -461,6 +475,7 @@ async def complete_issue_comment_markdown(
         recorder=recorder,
         api_url=api_url,
         api_key=api_key,
+        provider=provider,
     )
 
 
@@ -500,6 +515,7 @@ async def judge_finding(
             {"role": "user", "content": user_prompt},
         ],
         json_response=True,
+        provider="rdi",
     )
     logger.info("judge_llm_request_started", extra=transport_base)
     started = time.perf_counter()

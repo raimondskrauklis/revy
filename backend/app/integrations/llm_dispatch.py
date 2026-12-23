@@ -49,6 +49,7 @@ async def call_review_llm(
             api_key=api_key,
             recorder=recorder,
             recover_truncation=recover_truncation,
+            provider=provider,
         )
     if provider == "bedrock":
         return await bedrock_review.complete_review(

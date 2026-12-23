@@ -30,7 +30,7 @@ async def test_complete_review_disabled_raises():
     with patch("app.integrations.moonshot_review.settings") as mock_settings:
         mock_settings.moonshot_api_key = None
         with pytest.raises(ServiceUnavailableError) as exc:
-            await complete_review(client, profile="standard", user_prompt="review this")
+            await complete_review(client, profile="standard", user_prompt="review this", provider="moonshot")
     assert exc.value.error_code == "llm_disabled"
 
 
@@ -52,7 +52,7 @@ async def test_complete_review_returns_content():
         mock_settings.revy_moonshot_model_for_profile.return_value = "kimi-k2.7-code"
         mock_settings.revy_moonshot_max_completion_tokens = 32768
         mock_settings.revy_revision_llm_http_timeout_seconds.return_value = 60.0
-        content = await complete_review(client, profile="standard", user_prompt="review")
+        content = await complete_review(client, profile="standard", user_prompt="review", provider="moonshot")
 
     assert json.loads(content)["findings"] == []
     assert client.post.call_args.args[0] == "https://api.moonshot.ai/v1/chat/completions"
@@ -88,6 +88,7 @@ async def test_complete_review_rtu_override_uses_api_url_and_key():
             model_id="azure_ai/kimi-k2.7-code",
             api_url="https://llm.ai.rtu.lv/v1/chat/completions",
             api_key="rtu-key",
+            provider="rtu",
         )
 
     assert json.loads(content)["findings"] == []
@@ -109,6 +110,7 @@ async def test_complete_review_custom_api_url_does_not_fall_back_to_moonshot_key
                 user_prompt="review",
                 model_id="azure_ai/kimi-k2.7-code",
                 api_url="https://llm.ai.rtu.lv/v1/chat/completions",
+                provider="rtu",
             )
     assert exc.value.error_code == "llm_disabled"
     client.post.assert_not_called()
@@ -156,6 +158,7 @@ def test_chat_completion_body_k2_7_code_omits_temperature():
         model="kimi-k2.7-code",
         profile="standard",
         messages=[{"role": "user", "content": "x"}],
+        provider="moonshot",
     )
     assert "temperature" not in body
     assert "thinking" not in body
@@ -168,6 +171,7 @@ def test_chat_completion_body_rtu_kimi_uses_k2_thinking_params():
         model="azure_ai/kimi-k2.7-code",
         profile="standard",
         messages=[{"role": "user", "content": "x"}],
+        provider="rtu",
     )
     assert "temperature" not in body
     assert body["max_completion_tokens"] == 32768
@@ -178,6 +182,7 @@ def test_chat_completion_body_rtu_fable_omits_temperature():
         model="azure_ai/claude-fable-5-1",
         profile="deep",
         messages=[{"role": "user", "content": "x"}],
+        provider="rtu",
     )
     assert "temperature" not in body
     assert body["response_format"] == {"type": "json_object"}
@@ -189,6 +194,7 @@ def test_chat_completion_body_k3_deep_uses_high_reasoning():
         model="kimi-k3",
         profile="deep",
         messages=[{"role": "user", "content": "x"}],
+        provider="moonshot",
     )
     assert "temperature" not in body
     assert body["reasoning_effort"] == "high"
@@ -201,6 +207,7 @@ def test_chat_completion_body_k3_critical_uses_max_reasoning():
         model="kimi-k3",
         profile="critical",
         messages=[{"role": "user", "content": "x"}],
+        provider="moonshot",
     )
     assert body["reasoning_effort"] == "max"
     assert "max_completion_tokens" not in body
@@ -211,6 +218,7 @@ def test_chat_completion_body_legacy_uses_temperature():
         model="moonshot-v1-8k",
         profile="standard",
         messages=[{"role": "user", "content": "x"}],
+        provider="moonshot",
     )
     assert body["temperature"] == 0.2
     assert "max_completion_tokens" not in body
@@ -296,6 +304,7 @@ async def test_review_records_truncation_usage_and_sends_recovery_budget(monkeyp
             timeout_seconds=60,
             recorder=recorder,
             recover_truncation=True,
+            provider="rtu",
         )
 
     assert client.post.call_args.kwargs["json"]["max_completion_tokens"] == 65536
@@ -355,6 +364,7 @@ async def test_complete_issue_comment_markdown_uses_issue_comment_system_prompt(
             client,
             profile="standard",
             user_prompt="format this",
+            provider="moonshot",
         )
 
     body = client.post.call_args.kwargs["json"]
@@ -384,6 +394,7 @@ async def test_complete_issue_comment_markdown_returns_markdown_without_json_for
             client,
             profile="standard",
             user_prompt="format this",
+            provider="moonshot",
         )
 
     assert content.startswith("## Revy code review")
@@ -397,6 +408,7 @@ def test_chat_completion_body_json_response_false_omits_response_format():
         profile="standard",
         messages=[{"role": "user", "content": "x"}],
         json_response=False,
+        provider="moonshot",
     )
     assert "response_format" not in body
     assert body["temperature"] == 0.2
@@ -409,11 +421,26 @@ def test_chat_completion_body_deepseek_uses_max_tokens_and_rdi_budget():
             model="deepseek-v41-flash",
             profile="standard",
             messages=[{"role": "user", "content": "x"}],
+            provider="rdi",
         )
     assert body["max_tokens"] == 65536
-    assert body["temperature"] == 0.2
+    assert body["temperature"] == 1.0
+    assert body["top_p"] == 0.95
     assert "max_completion_tokens" not in body
     assert body["response_format"] == {"type": "json_object"}
+
+
+def test_chat_completion_body_deepseek_moonshot_provider_keeps_legacy_temperature():
+    with patch("app.integrations.moonshot_review.settings") as mock_settings:
+        mock_settings.revy_rdi_max_tokens = 65536
+        body = _chat_completion_body(
+            model="deepseek-v41-flash",
+            profile="standard",
+            messages=[{"role": "user", "content": "x"}],
+            provider="moonshot",
+        )
+    assert body["temperature"] == 0.2
+    assert "top_p" not in body
 
 
 def test_chat_completion_body_deepseek_recovery_uses_larger_budget():
@@ -424,6 +451,7 @@ def test_chat_completion_body_deepseek_recovery_uses_larger_budget():
             profile="standard",
             messages=[{"role": "user", "content": "x"}],
             recover_truncation=True,
+            provider="rdi",
         )
     assert body["max_tokens"] == 131072
 

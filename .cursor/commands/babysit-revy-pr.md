@@ -1,4 +1,4 @@
-# Babysit Revy PR (poll → fix → Bugbot → push → loop)
+# Babysit Revy PR (poll → fix → push → loop)
 
 **On demand.** User invokes `/babysit-revy-pr` with an optional PR number or URL. Default: current branch’s open PR.
 
@@ -11,9 +11,8 @@ Skill: `.cursor/skills/babysit-revy-pr/SKILL.md`
 3. **Fetch Revy comments** — GraphQL `reviewThreads` or REST `pulls/{n}/comments` where `author.login` matches `revy` / `revybot`; include issue comments from `revybot[bot]`.
 4. **Triage** — Fix valid findings; skip false positives (say why). Ignore resolved/outdated threads.
 5. **Checks** — if `backend/` Python touched: ruff + targeted pytest.
-6. **Local Bugbot** — `review-bugbot` on uncommitted changes until clean.
-7. **Commit + push** — feature branch only; never push while Revy is running.
-8. **Repeat** from step 2 until no actionable open Revy findings and Revy is idle.
+6. **Commit + push** — feature branch only; never push while Revy is running.
+7. **Repeat** from step 2 until no actionable open Revy findings and Revy is idle.
 
 ## Output
 
