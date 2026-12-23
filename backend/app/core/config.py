@@ -210,13 +210,8 @@ class Settings(BaseSettings):
     def _strip_rdi_model_quotes(cls, value: object) -> object:
         if isinstance(value, str):
             cleaned = value.strip()
-            while cleaned:
-                if cleaned[0] in "\"'":
-                    cleaned = cleaned[1:].lstrip()
-                elif cleaned[-1] in "\"'":
-                    cleaned = cleaned[:-1].rstrip()
-                else:
-                    break
+            while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in "\"'":
+                cleaned = cleaned[1:-1].strip()
             return cleaned
         return value
 

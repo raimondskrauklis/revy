@@ -628,6 +628,15 @@ def test_rdi_model_env_quotes_are_stripped():
     assert settings.revy_rdi_model_judge == "deepseek-v41-flash-light[context=512k]"
 
 
+def test_rdi_model_env_unmatched_quote_is_preserved():
+    settings = _test_settings(
+        revy_rdi_model_standard='deepseek-v41-flash"',
+        revy_rdi_model_deep='"deepseek-v41-flash',
+    )
+    assert settings.revy_rdi_model_standard == 'deepseek-v41-flash"'
+    assert settings.revy_rdi_model_deep == '"deepseek-v41-flash'
+
+
 def test_rdi_max_tokens_default_and_clamp():
     fields = Settings.model_fields
     assert fields["revy_rdi_max_tokens"].default == 65536

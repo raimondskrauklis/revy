@@ -287,16 +287,13 @@ async def _complete_chat(
     attempt_started = time.monotonic()
     if recorder is not None:
         attempt_id = await try_start_attempt(recorder)
-    effective_provider = (provider or "").strip().lower()
-    if not effective_provider:
-        effective_provider = "moonshot" if not (api_url or "").strip() else "rdi"
     body = _chat_completion_body(
         model=model,
         profile=profile,
         messages=messages,
         json_response=json_response,
         recover_truncation=recover_truncation,
-        provider=effective_provider,
+        provider=provider,
     )
     try:
         response = await client.post(
