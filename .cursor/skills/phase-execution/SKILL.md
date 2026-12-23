@@ -2,7 +2,7 @@
 name: phase-execution
 description: >-
   Run a full execution-plan LOOP from a pointed start file or plan folder:
-  auto-discover all phases, implement every subphase, ruff, phase gate, Bugbot, commit
+  auto-discover all phases, implement every subphase, ruff, phase gate, commit
   and push per phase, auto-open GitHub PR on first push, continue through all
   phases without pausing. Use when the user attaches a plan folder or execution
   file and invokes phase-execution.
@@ -20,7 +20,7 @@ description: >-
 
 **Never ask** “Continue?” after a subphase — keep implementing until the phase ships or a **stop rule** fires.
 
-**Sibling:** `execution-peer-review` = read-only review before LOOP. **`post-finish-gap-pass`** = last phase, before doc-sync. **`ship-changes`** = Bugbot + commit + push + PR.
+**Sibling:** `execution-peer-review` = read-only review before LOOP. **`post-finish-gap-pass`** = last phase, before doc-sync. **`ship-changes`** = commit + push + PR.
 
 ---
 
@@ -156,7 +156,7 @@ pipenv run ruff check .
 - **`--fix`** applies **safe** fixes only — matches CI (`ruff check .` in `.github/workflows/deploy.yml`).
 - **Never** pass `--unsafe-fixes` or `--unsafe-fix`.
 - Second `ruff check .` (no fix) must exit **0** before phase gate. Fix remaining issues manually; do not commit with ruff errors.
-- After Bugbot fixes that touch Python, re-run both commands before re-gate.
+- After any fix that touches Python, re-run both commands before re-gate.
 
 ---
 
@@ -171,17 +171,9 @@ pipenv run ruff check .
 
 ---
 
-## Local Bugbot (before every commit/push — hard gate)
+## Local Bugbot (retired)
 
-**Mandatory** before **each** LOOP commit and **every** `git push` on the feature branch — including after `babysit-revy-pr` fixes.
-
-1. Invoke **`review-bugbot`** skill (Bugbot subagent, `run_in_background: false`).
-2. Default: `Diff: uncommitted changes` (or `branch changes` after staging).
-3. Point at active execution file + findings in **Custom Instructions** (see [agents/PROMPTS.md](../../docs/review-pipeline/agents/PROMPTS.md)).
-4. Fix **blockers**; re-run **ruff** + **phase gate** if Python changed.
-5. **Do not commit or push** if Bugbot reports unresolved blockers (stop rule below).
-
-Revy runs **after** push — it never replaces this step. Do not wait on or babysit Greptile.
+Local Bugbot (`review-bugbot`) is **no longer a gate** — skip it. Revy runs **after** push; do not wait on or babysit Greptile.
 
 ---
 
@@ -192,7 +184,7 @@ Before **every** push in the LOOP:
 1. `gh pr checks <PR>` — Revy must **not** be `pending` / `in_progress` / `queued`.
 2. Push only when Revy is `pass`, `fail`, `skipping`, `neutral`, or absent (app suspended).
 3. After push, Revy may restart — **wait again** before the next push.
-4. Fetch Revy comments; fix actionable items; Bugbot; commit; repeat from step 1.
+4. Fetch Revy comments; fix actionable items; commit; repeat from step 1.
 
 Details: `ship-changes` skill § Revy gate. **PR title:** `gh pr edit` when scope grows — outcome-first (`feat(<program>): …`), not bare phase id. See `ship-changes` § PR title pattern.
 
@@ -204,7 +196,7 @@ Per **`ship-changes`**. LOOP extras:
 
 - Branch must already exist (see **Branch** above) — do not create a new branch per phase.
 - Commit message: `feat(<program-slug>): <PhaseId> <short goal>` — phase id in commit, not PR title alone.
-- After Bugbot fixes: re-run **lint** + **phase gate** before commit.
+- After any fixes: re-run **lint** + **phase gate** before commit.
 - Opt out of PR: user said **no pr** in the invoke message.
 
 ---
@@ -217,7 +209,7 @@ Per **`ship-changes`**. LOOP extras:
 | **Migration subphase** done | Stop after its deliverable tests. **More subphases in phase:** report revision + next id; resume `phase-execution` + **from Pn.x**. **Migration was last subphase:** resume same phase file → ruff → gate → **`ship-changes`** (no `from` needed). |
 | Phase gate failed twice | Stop |
 | **Ruff** still failing after fix | Stop; do not commit |
-| Bugbot blockers unresolved | Stop; no commit |
+| Lint/tests still failing after fix | Stop; no commit |
 | User override “only …” / “through …” | Stop at named boundary |
 
 **Resume start** (`from Pn.x` / `resume Pn.x`) is **not** a stop — it skips completed subphases and continues the LOOP.

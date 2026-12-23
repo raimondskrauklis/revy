@@ -76,4 +76,4 @@ Do **not** call `analyze_issue_with_seer` automatically after `get_sentry_resour
 
 ## Output
 
-Brief: root cause, files changed, how verified. Then **`ship-changes`** (Bugbot, branch, commit, push, PR).
+Brief: root cause, files changed, how verified. Then **`ship-changes`** (branch, commit, push, PR).

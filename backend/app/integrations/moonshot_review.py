@@ -164,7 +164,7 @@ def _chat_completion_body(
     messages: list[dict[str, str]],
     json_response: bool = True,
     recover_truncation: bool = False,
-    provider: str | None = None,
+    provider: str,
 ) -> dict[str, object]:
     body: dict[str, object] = {
         "model": model,
@@ -186,8 +186,8 @@ def _chat_completion_body(
         # RDI LiteLLM proxy maps max_completion_tokens incorrectly -> use max_tokens.
         budget = settings.revy_rdi_max_tokens
         body["max_tokens"] = max(budget, _RDI_RECOVERY_BUDGET) if recover_truncation else budget
-        if (provider or "moonshot").strip().lower() == "moonshot":
-            # Default (omitted provider) stays legacy Moonshot 0.2 — safe fallback.
+        if provider.strip().lower() == "moonshot":
+            # Moonshot-hosted model: keep the legacy 0.2 temperature.
             body["temperature"] = 0.2
         else:
             # DeepSeek guidance: temperature=1.0, top_p=0.95 (RDI / self-hosted path).
@@ -259,7 +259,7 @@ async def _complete_chat(
     recorder: LlmAttemptStartContext | None = None,
     api_url: str | None = None,
     api_key: str | None = None,
-    provider: str | None = None,
+    provider: str,
 ) -> str:
     if (api_url or "").strip():
         key = (api_key or "").strip()
@@ -433,7 +433,7 @@ async def complete_review(
     api_key: str | None = None,
     recorder: LlmAttemptStartContext | None = None,
     recover_truncation: bool = False,
-    provider: str | None = None,
+    provider: str,
 ) -> str:
     return await _complete_chat(
         client,
@@ -461,7 +461,7 @@ async def complete_issue_comment_markdown(
     recorder: LlmAttemptStartContext | None = None,
     api_url: str | None = None,
     api_key: str | None = None,
-    provider: str | None = None,
+    provider: str,
 ) -> str:
     """OpenAI-compatible chat completion for Greptile-shaped PR issue comments — markdown only."""
     return await _complete_chat(

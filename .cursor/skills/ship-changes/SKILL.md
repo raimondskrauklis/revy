@@ -1,14 +1,14 @@
 ---
 name: ship-changes
 description: >-
-  Ship finished work: Bugbot on uncommitted changes, feature branch if needed,
+  Ship finished work: checks, feature branch if needed,
   commit, push, open PR. Use when the user says ship, commit and pr, push and
   open pr, or after an agent stopped with uncommitted fixes.
 ---
 
 # Ship changes
 
-**When:** work is done but not on GitHub — user says *ship*, *commit and pr*, *bugbot commit push*, or agent stopped mid-task.
+**When:** work is done but not on GitHub — user says *ship*, *commit and pr*, *push and open pr*, or agent stopped mid-task.
 
 **Config:** read `.agent/manifest.json` for `test_commands`, `integrations`, and active program `scope` (from `.revy/review-context.json` SSOT, mirrored in `.agent/review-context.json`).
 
@@ -23,11 +23,10 @@ description: >-
    - Else stay on current feature branch.
 2. **Checks** — run lint/tests for touched areas per manifest `test_commands` and program `scope` (`backend/**`, `frontend/**`, or both).
    - Backend default: `pipenv run ruff check --fix .` then `pipenv run ruff check .` (no `--unsafe-fixes`).
-3. **Local Bugbot** — invoke **`review-bugbot`** on `uncommitted changes` (or `branch changes`). Fix blockers; re-run checks. **Do not commit if blockers remain.** See [agents/ORCHESTRATION.md](../../docs/review-pipeline/agents/ORCHESTRATION.md).
-4. **Commit** — `git add` relevant files; plain `git commit -m "…"` — **no** `--trailer`, **no** `Co-authored-by: Cursor`.
-5. **Revy idle gate** — when `integrations.revy: true`, **never push while Revy is running.** See [Revy gate](#revy-gate-before-push).
-6. **Push** — `git push -u origin HEAD` (first push) or `git push`.
-7. **PR** — `gh pr view` or `gh pr list --head <branch> --json url`; if none:
+3. **Commit** — `git add` relevant files; plain `git commit -m "…"` — **no** `--trailer`, **no** `Co-authored-by: Cursor`.
+4. **Revy idle gate** — when `integrations.revy: true`, **never push while Revy is running.** See [Revy gate](#revy-gate-before-push).
+5. **Push** — `git push -u origin HEAD` (first push) or `git push`.
+6. **PR** — `gh pr view` or `gh pr list --head <branch> --json url`; if none:
 
 ```bash
 gh pr create --title "<title per PR title pattern>" --body "$(cat <<'EOF'
@@ -43,7 +42,7 @@ EOF
 
 Update existing PR title when scope grows: `gh pr edit <N> --title "…"`.
 
-Skip step 7 if user said **no pr**.
+Skip step 6 if user said **no pr**.
 
 **Revy:** do **not** invoke `babysit-pr`. Greptile is off. Use `babysit-revy-pr` for post-push Revy comments.
 
@@ -76,11 +75,11 @@ gh api repos/<owner>/<repo>/pulls/<PR>/comments --jq '.[] | select(.user.login|t
 gh pr view <PR> --comments
 ```
 
-Fix actionable items; re-run local Bugbot; commit; **wait for Revy idle** before pushing fixes.
+Fix actionable items; run lint/tests; commit; **wait for Revy idle** before pushing fixes.
 
-**Revy babysit loop:** `babysit-revy-pr` skill — poll 120s until Revy idle, fetch `revybot` comments, fix, Bugbot until clean, push, repeat until solved.
+**Revy babysit loop:** `babysit-revy-pr` skill — poll 120s until Revy idle, fetch `revybot` comments, fix, push, repeat until solved.
 
-**Note:** If Revy GitHub App is suspended on this repo (no check row), gate is a no-op — still run local Bugbot.
+**Note:** If Revy GitHub App is suspended on this repo (no check row), gate is a no-op — still fetch comments and fix actionable items.
 
 ---
 
