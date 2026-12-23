@@ -409,6 +409,7 @@ def test_chat_completion_body_deepseek_uses_max_tokens_and_rdi_budget():
             model="deepseek-v41-flash",
             profile="standard",
             messages=[{"role": "user", "content": "x"}],
+            provider="rdi",
         )
     assert body["max_tokens"] == 65536
     assert body["temperature"] == 1.0
@@ -438,6 +439,7 @@ def test_chat_completion_body_deepseek_recovery_uses_larger_budget():
             profile="standard",
             messages=[{"role": "user", "content": "x"}],
             recover_truncation=True,
+            provider="rdi",
         )
     assert body["max_tokens"] == 131072
 

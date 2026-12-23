@@ -186,8 +186,8 @@ def _chat_completion_body(
         # RDI LiteLLM proxy maps max_completion_tokens incorrectly -> use max_tokens.
         budget = settings.revy_rdi_max_tokens
         body["max_tokens"] = max(budget, _RDI_RECOVERY_BUDGET) if recover_truncation else budget
-        if (provider or "").strip().lower() == "moonshot":
-            # Moonshot-hosted model: keep the legacy 0.2 temperature.
+        if (provider or "moonshot").strip().lower() == "moonshot":
+            # Default (omitted provider) stays legacy Moonshot 0.2 — safe fallback.
             body["temperature"] = 0.2
         else:
             # DeepSeek guidance: temperature=1.0, top_p=0.95 (RDI / self-hosted path).
@@ -287,13 +287,16 @@ async def _complete_chat(
     attempt_started = time.monotonic()
     if recorder is not None:
         attempt_id = await try_start_attempt(recorder)
+    effective_provider = (provider or "").strip().lower()
+    if not effective_provider:
+        effective_provider = "moonshot" if not (api_url or "").strip() else "rdi"
     body = _chat_completion_body(
         model=model,
         profile=profile,
         messages=messages,
         json_response=json_response,
         recover_truncation=recover_truncation,
-        provider=provider,
+        provider=effective_provider,
     )
     try:
         response = await client.post(
