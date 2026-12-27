@@ -26,6 +26,13 @@ def test_resolve_since_parses_iso_with_and_without_tz():
     assert _resolve_since("2026-12-01T10:00:00Z") == datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 
 
+def test_resolve_since_rejects_invalid_value():
+    import pytest
+
+    with pytest.raises(ValueError):
+        _resolve_since("not-a-date")
+
+
 def test_window_days_reflects_actual_span():
     now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
     assert _window_days(datetime(2026, 12, 20, 12, 0, tzinfo=UTC), now=now) == 7

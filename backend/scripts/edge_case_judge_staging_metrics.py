@@ -190,7 +190,8 @@ def _default_since(*, now: datetime | None = None, days: int = DEFAULT_WINDOW_DA
 def _resolve_since(since_value: str | None, *, now: datetime | None = None) -> datetime:
     if since_value:
         parsed = parse_since(since_value)
-        assert parsed is not None
+        if parsed is None:
+            raise ValueError(f"invalid --since value: {since_value!r}")
         return parsed
     return _default_since(now=now)
 
