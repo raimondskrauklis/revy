@@ -77,6 +77,11 @@ def test_metrics_sql_references_expected_sources():
     assert "(c->>'potential_edge_case')::boolean" in _MANIFEST_CANDIDATES_SQL
 
 
+def test_outcome_mix_aggregates_finding_flag_per_group_once():
+    assert "LEFT JOIN LATERAL" in _OUTCOME_MIX_SQL
+    assert "bool_or(coalesce(f.potential_edge_case, false))" in _OUTCOME_MIX_SQL
+
+
 def test_metrics_reuses_production_judge_cap():
     from app.services.github_finding_judge import JUDGE_MAX_PER_RUN as prod_cap
     from scripts.edge_case_judge_staging_metrics import JUDGE_MAX_PER_RUN as script_cap

@@ -130,9 +130,13 @@ SELECT count(*) FILTER (
        )::int AS dismissal_notes_missing_excerpt
 FROM github_finding_judge_outcomes o
 JOIN github_review_runs rr ON rr.id = o.review_run_id
-LEFT JOIN github_findings f
-  ON f.group_id = o.group_id
- AND f.review_run_id = o.review_run_id
+LEFT JOIN LATERAL (
+  SELECT bool_or(coalesce(f.potential_edge_case, false)) AS potential_edge_case
+  FROM github_findings f
+  WHERE f.group_id = o.group_id
+    AND f.review_run_id = o.review_run_id
+  HAVING count(*) > 0
+) f ON true
 WHERE rr.status = 'completed'
   AND ($1::timestamptz IS NULL OR rr.created_at >= $1::timestamptz);
 """
