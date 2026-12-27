@@ -133,9 +133,59 @@ def test_build_verification_judge_prompt_includes_push_delta():
     )
     assert "push delta" in prompt.lower() or "Push delta" in prompt
     assert "Null deref" in prompt
-    assert "@@ -1 +1 @@" not in prompt
+    assert "@@ -1 +1 @@" in prompt
     assert "old line" in prompt
     assert "upheld|dismissed" in VERIFICATION_JUDGE_SYSTEM_PROMPT
+
+
+def test_build_verification_judge_prompt_includes_retrieval_context():
+    from app.integrations.anthropic_review import build_verification_judge_prompt
+
+    group = type(
+        "Group",
+        (),
+        {
+            "title": "Bug",
+            "severity": "warning",
+            "category": "bug",
+            "file_path": "app/x.py",
+            "message": "msg",
+        },
+    )()
+    prompt = build_verification_judge_prompt(
+        group=group,
+        push_delta_patch="@@ -1 +1 @@\n-old\n+new\n",
+        evidence_snippet="snippet",
+        retrieval_context="caller passes None on cold cache",
+    )
+    assert "Retrieval context (reviewer supplemental):" in prompt
+    assert "caller passes None on cold cache" in prompt
+
+
+def test_build_verification_judge_prompt_caps_retrieval_context():
+    from app.integrations.anthropic_review import build_verification_judge_prompt
+    from app.services.judge_prompt_context import JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS
+
+    group = type(
+        "Group",
+        (),
+        {
+            "title": "Bug",
+            "severity": "warning",
+            "category": "bug",
+            "file_path": "app/x.py",
+            "message": "msg",
+        },
+    )()
+    long_retrieval = "r" * (JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS + 500)
+    prompt = build_verification_judge_prompt(
+        group=group,
+        push_delta_patch="@@ -1 +1 @@\n-old\n+new\n",
+        evidence_snippet="snippet",
+        retrieval_context=long_retrieval,
+    )
+    assert long_retrieval not in prompt
+    assert "r" * JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS in prompt
 
 
 def test_build_verification_judge_prompt_includes_patch_without_snippet():

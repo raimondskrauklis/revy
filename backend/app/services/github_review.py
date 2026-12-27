@@ -63,6 +63,7 @@ from app.services.github_indexing import (
 )
 from app.services.github_pipeline_trace import get_pipeline_run_for_review_run
 from app.services.github_suggestion import normalize_end_line, validated_suggestion_for_row
+from app.services.judge_prompt_context import JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS
 from app.services.llm_call_recorder import (
     LlmAttemptFailContext,
     LlmAttemptStartContext,
@@ -505,6 +506,40 @@ def extract_evidence_from_patch(
     return _truncate_utf8("\n".join(collected), max_chars)
 
 
+def _lookup_supplemental_hit(
+    file_path: str | None,
+    supplemental_top_by_file: dict[str, ScopedChunkHit],
+) -> ScopedChunkHit | None:
+    if not file_path:
+        return None
+    supplemental = supplemental_top_by_file.get(file_path)
+    if supplemental is None:
+        normalized = normalize_patch_file_key(file_path)
+        supplemental = supplemental_top_by_file.get(normalized)
+        if supplemental is None:
+            for key, hit in supplemental_top_by_file.items():
+                if normalize_patch_file_key(key) == normalized:
+                    supplemental = hit
+                    break
+    return supplemental
+
+
+def resolve_retrieval_context(
+    *,
+    file_path: str | None,
+    supplemental_top_by_file: dict[str, ScopedChunkHit],
+    max_chars: int = JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS,
+) -> str | None:
+    """Reviewer supplemental chunk content for the finding's file (ED-Q4)."""
+    supplemental = _lookup_supplemental_hit(file_path, supplemental_top_by_file)
+    if supplemental is None:
+        return None
+    content = supplemental.hit.content
+    if not content or not content.strip():
+        return None
+    return _truncate_utf8(content, max_chars)
+
+
 def resolve_evidence_snippet(
     *,
     file_path: str | None,
@@ -522,15 +557,7 @@ def resolve_evidence_snippet(
         if snippet:
             return snippet
 
-    supplemental = supplemental_top_by_file.get(file_path)
-    if supplemental is None and file_path:
-        normalized = normalize_patch_file_key(file_path)
-        supplemental = supplemental_top_by_file.get(normalized)
-        if supplemental is None:
-            for key, hit in supplemental_top_by_file.items():
-                if normalize_patch_file_key(key) == normalized:
-                    supplemental = hit
-                    break
+    supplemental = _lookup_supplemental_hit(file_path, supplemental_top_by_file)
     if supplemental is not None:
         return _truncate_utf8(supplemental.hit.content, max_chars)
 
@@ -1302,13 +1329,17 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
             )
             row_fields = dict(parsed)
             potential_edge_case = row_fields.pop("potential_edge_case", False)
+            retrieval_context = resolve_retrieval_context(
+                file_path=parsed.get("file_path"),
+                supplemental_top_by_file=supplemental_top_by_file,
+            )
             session.add(
                 GitHubFindingORM(
                     review_run_id=run.id,
                     workspace_id=run.workspace_id,
                     evidence_snippet=evidence_snippet,
                     potential_edge_case=potential_edge_case is True,
-                    retrieval_context=None,
+                    retrieval_context=retrieval_context,
                     **row_fields,
                 )
             )

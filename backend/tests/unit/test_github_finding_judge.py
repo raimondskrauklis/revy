@@ -364,7 +364,7 @@ def test_build_judge_prompt_without_evidence_uses_conservative_grounding():
     assert "Judge conservatively" in prompt
 
 
-def test_build_judge_prompt_omits_file_patch_when_snippet_present():
+def test_build_judge_prompt_includes_file_patch_when_snippet_present():
     group = GitHubFindingGroupORM(
         workspace_id=uuid.uuid4(),
         pull_request_id=uuid.uuid4(),
@@ -382,7 +382,8 @@ def test_build_judge_prompt_omits_file_patch_when_snippet_present():
         evidence_snippet="snippet",
         file_patch="@@ -1 +1 @@\n+line\n",
     )
-    assert "File diff (scoped):" not in prompt
+    assert "File diff (scoped):" in prompt
+    assert "+line" in prompt
     assert "snippet" in prompt
 
 
@@ -456,8 +457,90 @@ def test_build_judge_prompt_truncates_patch_at_prompt_cap():
     assert "x" * JUDGE_PROMPT_PATCH_MAX_CHARS in prompt
 
 
+def _judge_prompt_group():
+    return GitHubFindingGroupORM(
+        workspace_id=uuid.uuid4(),
+        pull_request_id=uuid.uuid4(),
+        fingerprint="abc",
+        state=GitHubFindingGroupState.active,
+        severity=FindingSeverity.error,
+        category=FindingCategory.bug,
+        title="Bug",
+        message="msg",
+        file_path="app/handler.py",
+        last_seen_revision_id=uuid.uuid4(),
+    )
+
+
+def test_build_judge_prompt_evidence_snippet_and_patch():
+    prompt = _build_judge_prompt(
+        group=_judge_prompt_group(),
+        evidence_snippet="snippet body",
+        file_patch="@@ -1 +1 @@\n+patch line\n",
+    )
+    assert "Evidence (code excerpt from diff or retrieval):" in prompt
+    assert "snippet body" in prompt
+    assert "File diff (scoped):" in prompt
+    assert "+patch line" in prompt
+
+
+def test_build_judge_prompt_evidence_patch_only():
+    prompt = _build_judge_prompt(
+        group=_judge_prompt_group(),
+        evidence_snippet=None,
+        file_patch="@@ -1 +1 @@\n+patch line\n",
+    )
+    assert "File diff (scoped):" in prompt
+    assert "+patch line" in prompt
+    assert "Judge conservatively" in prompt
+
+
+def test_build_judge_prompt_evidence_retrieval_only_no_patch():
+    prompt = _build_judge_prompt(
+        group=_judge_prompt_group(),
+        evidence_snippet=None,
+        file_patch=None,
+        retrieval_context="supplemental chunk content",
+    )
+    assert "Retrieval context (reviewer supplemental):" in prompt
+    assert "supplemental chunk content" in prompt
+    assert "File diff (scoped):" not in prompt
+    assert "Judge conservatively" in prompt
+
+
+def test_build_judge_prompt_evidence_all_missing_conservative_grounding():
+    prompt = _build_judge_prompt(
+        group=_judge_prompt_group(),
+        evidence_snippet=None,
+        file_patch=None,
+        retrieval_context=None,
+    )
+    assert "Judge conservatively" in prompt
+    assert "File diff (scoped):" not in prompt
+    assert "Retrieval context (reviewer supplemental):" not in prompt
+
+
+def test_build_judge_prompt_bounded_with_max_caps_on_all_blocks():
+    from app.services.judge_prompt_context import (
+        JUDGE_PROMPT_PATCH_MAX_CHARS,
+        JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS,
+    )
+
+    prompt = _build_judge_prompt(
+        group=_judge_prompt_group(),
+        evidence_snippet="s" * 5000,
+        file_patch="p" * 10000,
+        retrieval_context="r" * 10000,
+    )
+    assert "s" * 5000 in prompt
+    assert "p" * JUDGE_PROMPT_PATCH_MAX_CHARS in prompt
+    assert "p" * (JUDGE_PROMPT_PATCH_MAX_CHARS + 1) not in prompt
+    assert "r" * JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS in prompt
+    assert "r" * (JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS + 1) not in prompt
+
+
 @pytest.mark.asyncio
-async def test_run_judge_snippet_first_prompt_size_omits_large_patch():
+async def test_run_judge_prompt_includes_capped_large_patch_alongside_snippet():
     review_run_id = uuid.uuid4()
     workspace_id = uuid.uuid4()
     group_id = uuid.uuid4()
@@ -543,10 +626,13 @@ async def test_run_judge_snippet_first_prompt_size_omits_large_patch():
                         artifacts_out=artifacts,
                     )
 
-    assert len(captured_prompt["user_prompt"]) < 2500
+    from app.services.judge_prompt_context import JUDGE_PROMPT_PATCH_MAX_CHARS
+
+    assert len(captured_prompt["user_prompt"]) < 3500
     assert huge_patch not in captured_prompt["user_prompt"]
+    assert "p" * JUDGE_PROMPT_PATCH_MAX_CHARS in captured_prompt["user_prompt"]
     assert len(artifacts) == 1
-    assert artifacts[0].file_patch_chars is None
+    assert artifacts[0].file_patch_chars == JUDGE_PROMPT_PATCH_MAX_CHARS
 
 
 def test_judge_system_prompt_verifier_role():

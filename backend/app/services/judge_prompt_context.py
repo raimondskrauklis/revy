@@ -1,10 +1,12 @@
 # backend/app/services/judge_prompt_context.py
-"""Shared judge prompt assembly helpers — snippet-first patch tier."""
+"""Shared judge prompt assembly helpers — capped patch + retrieval context (ED-Q4)."""
 from __future__ import annotations
 
 from app.services.engineering_context.pack import EngineeringContextPack
 
 JUDGE_PROMPT_PATCH_MAX_CHARS = 2048
+EVIDENCE_SNIPPET_MAX_CHARS = 2048
+JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS = 2048
 JUDGE_ENGINEERING_CONTEXT_MAX_CHARS = 2048
 
 
@@ -18,12 +20,17 @@ def resolve_judge_prompt_file_patch(
     evidence_snippet: str | None,
     file_patch: str | None,
 ) -> str | None:
-    """Snippet-first tier: omit patch when evidence excerpt is present."""
+    """Always return the capped file patch when present (snippet no longer suppresses it)."""
     if not file_patch:
         return None
-    if evidence_snippet and evidence_snippet.strip():
-        return None
     return _truncate_judge_prompt_patch(file_patch)
+
+
+def truncate_judge_retrieval_context(retrieval_context: str | None) -> str | None:
+    """Cap reviewer retrieval chunk for prompt + ingest persistence."""
+    if not retrieval_context or not retrieval_context.strip():
+        return None
+    return retrieval_context[:JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS]
 
 
 def judge_prompt_file_patch_chars(

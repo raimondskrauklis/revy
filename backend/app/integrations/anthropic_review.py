@@ -33,7 +33,10 @@ from app.integrations.judge_transport import (
 from app.integrations.judge_transport import (
     record_judge_transport_failure,
 )
-from app.services.judge_prompt_context import resolve_judge_prompt_file_patch
+from app.services.judge_prompt_context import (
+    resolve_judge_prompt_file_patch,
+    truncate_judge_retrieval_context,
+)
 
 ANTHROPIC_DIRECT_MESSAGES_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
@@ -582,6 +585,7 @@ def build_verification_judge_prompt(
     evidence_snippet: str | None,
     start_line: int | None = None,
     end_line: int | None = None,
+    retrieval_context: str | None = None,
 ) -> str:
     title = getattr(group, "title", "")
     severity = stored_enum_value(getattr(group, "severity", ""))
@@ -607,6 +611,9 @@ def build_verification_judge_prompt(
         parts.extend(["", "Push delta (since prior revision):", prompt_patch])
     if evidence_snippet and evidence_snippet.strip():
         parts.extend(["", "Evidence excerpt:", evidence_snippet])
+    capped_retrieval = truncate_judge_retrieval_context(retrieval_context)
+    if capped_retrieval:
+        parts.extend(["", "Retrieval context (reviewer supplemental):", capped_retrieval])
     return "\n".join(parts)
 
 

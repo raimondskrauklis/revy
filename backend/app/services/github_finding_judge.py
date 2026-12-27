@@ -41,6 +41,7 @@ from app.services.judge_prompt_context import (
     format_judge_engineering_context,
     judge_prompt_file_patch_chars,
     resolve_judge_prompt_file_patch,
+    truncate_judge_retrieval_context,
 )
 from app.services.model_policy import ModelRef, ModelRole, resolve_model
 
@@ -66,6 +67,7 @@ class JudgeCandidateArtifact:
     raw_response: dict[str, Any] | None
     outcome: str | None
     file_patch_chars: int | None = None
+    retrieval_context_chars: int | None = None
     lock_ids_cited: list[str] | None = None
     raw_response_text: str | None = None
     parse_error: str | None = None
@@ -164,6 +166,7 @@ def _judge_failure_artifact(
     user_prompt: str,
     file_patch_chars: int | None,
     exc: Exception,
+    retrieval_context_chars: int | None = None,
     retry_count: int = 0,
 ) -> JudgeCandidateArtifact:
     raw_response_text, parse_error, _ = judge_failure_trace_fields(exc)
@@ -176,6 +179,7 @@ def _judge_failure_artifact(
         parse_error=parse_error,
         outcome=None,
         file_patch_chars=file_patch_chars,
+        retrieval_context_chars=retrieval_context_chars,
         lock_ids_cited=None,
         retry_count=retry_count,
     )
@@ -221,6 +225,7 @@ def _build_judge_prompt(
     end_line: int | None = None,
     suggestion: str | None = None,
     file_patch: str | None = None,
+    retrieval_context: str | None = None,
     engineering_block: str | None = None,
 ) -> str:
     parts = [
@@ -267,6 +272,15 @@ def _build_judge_prompt(
                 "",
                 "File diff (scoped):",
                 prompt_patch,
+            ]
+        )
+    capped_retrieval = truncate_judge_retrieval_context(retrieval_context)
+    if capped_retrieval:
+        parts.extend(
+            [
+                "",
+                "Retrieval context (reviewer supplemental):",
+                capped_retrieval,
             ]
         )
     return "\n".join(parts)
@@ -342,6 +356,8 @@ async def _run_judge_llm_loop(
             evidence_snippet = finding.evidence_snippet or code_context.evidence_snippet
             file_patch = code_context.file_patch
             patch_chars = judge_prompt_file_patch_chars(evidence_snippet, file_patch)
+            capped_retrieval = truncate_judge_retrieval_context(finding.retrieval_context)
+            retrieval_context_chars = len(capped_retrieval) if capped_retrieval else None
             user_prompt = _build_judge_prompt(
                 group=group,
                 evidence_snippet=evidence_snippet,
@@ -349,6 +365,7 @@ async def _run_judge_llm_loop(
                 end_line=finding.end_line,
                 suggestion=finding.suggestion,
                 file_patch=file_patch,
+                retrieval_context=capped_retrieval,
                 engineering_block=engineering_block,
             )
             raw: dict[str, Any] | None = None
@@ -376,6 +393,7 @@ async def _run_judge_llm_loop(
                             evidence_snippet=evidence_snippet,
                             user_prompt=user_prompt,
                             file_patch_chars=patch_chars,
+                            retrieval_context_chars=retrieval_context_chars,
                             exc=exc,
                             retry_count=getattr(exc, "judge_retry_count", retry_count),
                         )
@@ -416,6 +434,7 @@ async def _run_judge_llm_loop(
                         raw_response=anthropic_review.judge_raw_response_with_usage(raw),
                         outcome=outcome_str,
                         file_patch_chars=patch_chars,
+                        retrieval_context_chars=retrieval_context_chars,
                         lock_ids_cited=lock_ids_cited,
                         retry_count=retry_count,
                         input_tokens=input_tokens,
