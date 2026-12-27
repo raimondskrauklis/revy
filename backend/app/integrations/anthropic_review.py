@@ -87,6 +87,9 @@ JUDGE_SYSTEM_PROMPT = (
     "Uphold only when the evidence excerpt supports the severity and message. "
     "If evidence is missing or too thin, prefer dismissed or modified "
     "(modified = real issue but overstated severity). "
+    "For edge cases flagged by the reviewer, uphold only when the stated trigger is "
+    "realistic and supported by the evidence; dismiss unsupported or unrealistic "
+    "preconditions, and modify a real but overstated issue. "
     "Return JSON only: "
     '{"outcome":"upheld|dismissed|modified","notes":"brief rationale tied to evidence"}'
 )

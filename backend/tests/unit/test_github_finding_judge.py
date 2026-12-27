@@ -28,6 +28,7 @@ from app.services.github_finding_judge import (
     _judge_failure_log_extra,
     is_judge_candidate,
     judge_candidate_group_sql_predicate,
+    order_judge_candidates,
     record_review_run_judge_status_with_model,
 )
 from app.services.github_finding_reconcile import severity_rank
@@ -57,6 +58,194 @@ def _mock_fetch_compare_patches_for_judge():
             AsyncMock(return_value=EngineeringContextPack()),
         ):
             yield
+
+
+def _order_candidate(
+    *,
+    label: str,
+    severity: FindingSeverity,
+    category: FindingCategory,
+    potential_edge_case: bool = False,
+    group_flag: bool | None = None,
+):
+    group_id = uuid.uuid4()
+    group = GitHubFindingGroupORM(
+        id=group_id,
+        workspace_id=uuid.uuid4(),
+        pull_request_id=uuid.uuid4(),
+        fingerprint=label,
+        state=GitHubFindingGroupState.active,
+        severity=severity,
+        category=category,
+        title=label,
+        message="msg",
+        file_path="app/a.py",
+        potential_edge_case=potential_edge_case if group_flag is None else group_flag,
+        last_seen_revision_id=uuid.uuid4(),
+    )
+    finding = GitHubFindingORM(
+        review_run_id=uuid.uuid4(),
+        workspace_id=group.workspace_id,
+        group_id=group_id,
+        severity=severity,
+        category=category,
+        title=label,
+        message="msg",
+        file_path="app/a.py",
+        potential_edge_case=potential_edge_case,
+    )
+    return finding, group
+
+
+def test_order_judge_candidates_tiers_and_stability():
+    candidates = [
+        _order_candidate(label="rest-a", severity=FindingSeverity.warning, category=FindingCategory.bug),
+        _order_candidate(
+            label="edge-a",
+            severity=FindingSeverity.info,
+            category=FindingCategory.bug,
+            potential_edge_case=True,
+        ),
+        _order_candidate(label="sec-a", severity=FindingSeverity.warning, category=FindingCategory.security),
+        _order_candidate(label="err-a", severity=FindingSeverity.error, category=FindingCategory.bug),
+        _order_candidate(
+            label="edge-b",
+            severity=FindingSeverity.warning,
+            category=FindingCategory.bug,
+            potential_edge_case=True,
+        ),
+        _order_candidate(label="err-b", severity=FindingSeverity.critical, category=FindingCategory.other),
+        _order_candidate(label="rest-b", severity=FindingSeverity.info, category=FindingCategory.bug),
+        _order_candidate(label="sec-b", severity=FindingSeverity.warning, category=FindingCategory.security),
+        _order_candidate(label="err-sec", severity=FindingSeverity.error, category=FindingCategory.security),
+    ]
+    original_order = [pair[0].title for pair in candidates]
+    ordered = order_judge_candidates(candidates)
+    assert [pair[0].title for pair in ordered] == [
+        "err-a",
+        "err-b",
+        "err-sec",
+        "sec-a",
+        "sec-b",
+        "edge-a",
+        "edge-b",
+        "rest-a",
+        "rest-b",
+    ]
+    assert [pair[0].title for pair in candidates] == original_order
+
+
+def test_order_judge_candidates_reads_finding_flag_with_group_fallback():
+    finding_flagged = _order_candidate(
+        label="finding-flag",
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+        potential_edge_case=True,
+        group_flag=False,
+    )
+    group_flagged = _order_candidate(
+        label="group-flag",
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+        potential_edge_case=False,
+        group_flag=True,
+    )
+    rest = _order_candidate(label="rest", severity=FindingSeverity.warning, category=FindingCategory.bug)
+    ordered = order_judge_candidates([rest, finding_flagged])
+    assert [pair[0].title for pair in ordered] == ["finding-flag", "rest"]
+
+    ordered_with_group_fallback = order_judge_candidates([rest, group_flagged])
+    assert [pair[0].title for pair in ordered_with_group_fallback] == ["group-flag", "rest"]
+
+
+def test_order_judge_candidates_overflow_keeps_error_judged():
+    candidates = [
+        _order_candidate(
+            label=f"edge-{index}",
+            severity=FindingSeverity.info,
+            category=FindingCategory.bug,
+            potential_edge_case=True,
+        )
+        for index in range(11)
+    ]
+    candidates.insert(5, _order_candidate(label="error", severity=FindingSeverity.error, category=FindingCategory.bug))
+    ordered = order_judge_candidates(candidates)[:10]
+    assert ordered[0][0].title == "error"
+    assert len(ordered) == 10
+
+
+def test_order_judge_candidates_excludes_unflagged_info_from_gate():
+    candidate = _order_candidate(label="old-gate-never", severity=FindingSeverity.info, category=FindingCategory.bug)
+    assert not is_judge_candidate(
+        severity=candidate[0].severity,
+        category=candidate[0].category,
+        potential_edge_case=candidate[0].potential_edge_case is True,
+    )
+
+
+def _edge_case_flagged_group():
+    group = _judge_prompt_group()
+    group.potential_edge_case = True
+    group.severity = FindingSeverity.warning
+    group.title = "Concurrent retry double-applies"
+    group.message = (
+        "When token rotates mid-flight, concurrent retry can double-apply the request."
+    )
+    return group
+
+
+def test_edge_case_verdict_prompt_builds_flagged_context():
+    from app.integrations.anthropic_review import JUDGE_SYSTEM_PROMPT
+
+    prompt = _build_judge_prompt(
+        group=_edge_case_flagged_group(),
+        evidence_snippet="def apply(): ...",
+        file_patch="@@ -1 +1 @@\n+apply()\n",
+        retrieval_context="token rotates in refresh_token()",
+    )
+    assert "Edge case flagged by reviewer: yes" in prompt
+    assert "Concurrent retry double-applies" in prompt
+    assert "Retrieval context (reviewer supplemental):" in prompt
+    assert "stated trigger is realistic and supported by the evidence" in JUDGE_SYSTEM_PROMPT
+
+
+def test_edge_case_verdict_dismissed_unsupported_or_unrealistic_trigger():
+    from app.integrations.anthropic_review import parse_judge_outcome
+
+    outcome, notes = parse_judge_outcome(
+        {
+            "outcome": "dismissed",
+            "notes": "Trigger requires a state the diff cannot reach; precondition is unrealistic.",
+        }
+    )
+    assert outcome == "dismissed"
+    assert "unrealistic" in notes
+
+
+def test_edge_case_verdict_upheld_realistic_trigger_supported_by_evidence():
+    from app.integrations.anthropic_review import parse_judge_outcome
+
+    outcome, notes = parse_judge_outcome(
+        {
+            "outcome": "upheld",
+            "notes": "Retry overlaps token refresh in the shown code; trigger is realistic and supported.",
+        }
+    )
+    assert outcome == "upheld"
+    assert "supported" in notes
+
+
+def test_edge_case_verdict_modified_real_but_overstated():
+    from app.integrations.anthropic_review import parse_judge_outcome
+
+    outcome, notes = parse_judge_outcome(
+        {
+            "outcome": "modified",
+            "notes": "Real issue but downgraded to warning; trigger is narrower than stated.",
+        }
+    )
+    assert outcome == "modified"
+    assert "warning" in notes
 
 
 def test_is_judge_candidate_error():
@@ -470,6 +659,30 @@ def _judge_prompt_group():
         file_path="app/handler.py",
         last_seen_revision_id=uuid.uuid4(),
     )
+
+
+def test_build_judge_prompt_edge_case_flag_line():
+    unflagged = _build_judge_prompt(
+        group=_judge_prompt_group(),
+        evidence_snippet="snippet",
+    )
+    assert "Edge case flagged by reviewer: no" in unflagged
+
+    flagged_group = _judge_prompt_group()
+    flagged_group.potential_edge_case = True
+    flagged = _build_judge_prompt(
+        group=flagged_group,
+        evidence_snippet="snippet",
+    )
+    assert "Edge case flagged by reviewer: yes" in flagged
+
+
+def test_judge_rubric_edge_case_realism_in_system_prompt():
+    from app.integrations.anthropic_review import JUDGE_SYSTEM_PROMPT
+
+    assert "edge cases flagged by the reviewer" in JUDGE_SYSTEM_PROMPT
+    assert "stated trigger is realistic and supported by the evidence" in JUDGE_SYSTEM_PROMPT
+    assert "dismiss unsupported or unrealistic preconditions" in JUDGE_SYSTEM_PROMPT
 
 
 def test_build_judge_prompt_evidence_snippet_and_patch():

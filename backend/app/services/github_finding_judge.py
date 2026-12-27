@@ -237,6 +237,8 @@ def _build_judge_prompt(
         f"Category: {stored_enum_value(group.category)}",
         f"File: {group.file_path or 'n/a'}",
         f"Message: {group.message}",
+        "Edge case flagged by reviewer: "
+        + ("yes" if group.potential_edge_case is True else "no"),
     ]
     if start_line is not None:
         line_ref = str(start_line)
@@ -284,6 +286,33 @@ def _build_judge_prompt(
             ]
         )
     return "\n".join(parts)
+
+
+def _judge_candidate_tier(finding: GitHubFindingORM, group: GitHubFindingGroupORM) -> int:
+    severity = finding.severity
+    category = finding.category
+    if severity in (FindingSeverity.error, FindingSeverity.critical):
+        return 0
+    if (
+        category == FindingCategory.security
+        and severity_rank(severity) >= severity_rank(FindingSeverity.warning)
+    ):
+        return 1
+    if finding.potential_edge_case is True:
+        return 2
+    if group.potential_edge_case is True:
+        return 2
+    return 3
+
+
+def order_judge_candidates(
+    candidates: list[tuple[GitHubFindingORM, GitHubFindingGroupORM]],
+) -> list[tuple[GitHubFindingORM, GitHubFindingGroupORM]]:
+    """Deterministic priority: error/critical, security>=warning, flagged edges, rest."""
+    return sorted(
+        candidates,
+        key=lambda pair: _judge_candidate_tier(pair[0], pair[1]),
+    )
 
 
 async def _load_judge_candidates(
@@ -337,7 +366,7 @@ async def _run_judge_llm_loop(
     engineering_block = format_judge_engineering_context(engineering_pack)
     lock_ids_cited = list(engineering_pack.lock_ids) if engineering_pack and engineering_pack.lock_ids else None
     async with httpx.AsyncClient(timeout=float(settings.revy_revision_timeout_standard_seconds)) as client:
-        for finding, group in candidates[:JUDGE_MAX_PER_RUN]:
+        for finding, group in order_judge_candidates(candidates)[:JUDGE_MAX_PER_RUN]:
             existing = await session.scalar(
                 select(GitHubFindingJudgeOutcomeORM.id).where(
                     GitHubFindingJudgeOutcomeORM.review_run_id == review_run_id,
