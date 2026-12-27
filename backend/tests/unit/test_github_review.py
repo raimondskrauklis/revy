@@ -210,6 +210,54 @@ def test_parse_finding_row_accepts_valid():
     assert parsed is not None
     assert parsed["severity"] == FindingSeverity.error
     assert parsed["category"] == FindingCategory.security
+    assert parsed["potential_edge_case"] is False
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        (True, True),
+        (False, False),
+        ("__missing__", False),
+        ("true", False),
+        (None, False),
+        (1, False),
+    ],
+)
+def test_parse_finding_row_potential_edge_case(raw_value, expected):
+    raw = {
+        "severity": "warning",
+        "category": "bug",
+        "title": "Rare race",
+        "message": "Concurrent retry overlaps",
+        "file_path": "app/retry.py",
+        "start_line": 3,
+    }
+    if raw_value != "__missing__":
+        raw["potential_edge_case"] = raw_value
+    parsed, reason = github_review._parse_finding_row(raw)
+    assert reason is None
+    assert parsed is not None
+    assert parsed["potential_edge_case"] is expected
+
+
+def test_parse_finding_rows_potential_edge_case_not_a_drop_reason():
+    rows, report = github_review.parse_finding_rows(
+        [
+            {
+                "severity": "warning",
+                "category": "bug",
+                "title": "Rare race",
+                "message": "Concurrent retry overlaps",
+                "potential_edge_case": "true",
+            }
+        ]
+    )
+    assert len(rows) == 1
+    assert rows[0]["potential_edge_case"] is False
+    assert report["parsed_count"] == 1
+    assert report["dropped_count"] == 0
+    assert report["drop_reasons"] == {}
 
 
 def test_parse_finding_row_accepts_suggestion():

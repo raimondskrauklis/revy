@@ -88,7 +88,11 @@ def is_verification_escalation_candidate(
         return False
     if current_revision_id is not None and group.last_seen_revision_id == current_revision_id:
         return False
-    return is_judge_candidate(severity=group.severity, category=group.category)
+    return is_judge_candidate(
+        severity=group.severity,
+        category=group.category,
+        potential_edge_case=group.potential_edge_case is True,
+    )
 
 
 def verification_escalation_candidate_sql_filters(

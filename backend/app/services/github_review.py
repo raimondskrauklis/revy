@@ -958,6 +958,7 @@ def _parse_finding_row(raw: dict) -> tuple[dict | None, str | None]:
         end_line=normalized_end_line,
     )
 
+    potential_edge_case = raw.get("potential_edge_case") is True
     row = {
         "severity": severity,
         "category": category,
@@ -966,6 +967,7 @@ def _parse_finding_row(raw: dict) -> tuple[dict | None, str | None]:
         "file_path": parsed_file_path,
         "start_line": normalized_start_line,
         "end_line": normalized_end_line,
+        "potential_edge_case": potential_edge_case,
     }
     if suggestion is not None:
         row["suggestion"] = suggestion
@@ -1298,12 +1300,16 @@ async def run_review_run(session: AsyncSession, *, review_run_id: UUID) -> Revie
                 patches_by_file=patches_by_file,
                 supplemental_top_by_file=supplemental_top_by_file,
             )
+            row_fields = dict(parsed)
+            potential_edge_case = row_fields.pop("potential_edge_case", False)
             session.add(
                 GitHubFindingORM(
                     review_run_id=run.id,
                     workspace_id=run.workspace_id,
                     evidence_snippet=evidence_snippet,
-                    **parsed,
+                    potential_edge_case=potential_edge_case is True,
+                    retrieval_context=None,
+                    **row_fields,
                 )
             )
 

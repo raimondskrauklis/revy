@@ -48,7 +48,12 @@ REVIEW_SYSTEM_PROMPT = (
     '{"findings":[{"severity":"info|warning|error|critical","category":'
     '"security|bug|performance|maintainability|other","title":"…","message":"…",'
     '"file_path":"optional/path","start_line":0,"end_line":0,'
-    '"suggestion":"optional single-line replacement or omit"}]}. '
+    '"suggestion":"optional single-line replacement or omit",'
+    '"potential_edge_case":false}]}. '
+    "Set potential_edge_case to true only when the finding depends on a rare "
+    "precondition, uncommon runtime state, or unusual input not evident in the "
+    "diff; state the concrete trigger in message. Do not set it for style or bare "
+    "speculation. Default false. "
     "start_line and end_line are new-file (post-change) line numbers in the diff. "
     "Include suggestion only for a concrete single-line fix on an anchored line; "
     "one physical line only — omit for architectural or multi-hunk fixes. "

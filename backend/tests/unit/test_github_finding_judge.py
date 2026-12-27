@@ -78,19 +78,58 @@ def test_is_judge_candidate_info_bug_false():
 
 
 @pytest.mark.parametrize(
-    ("severity", "category"),
-    list(itertools.product(FindingSeverity, FindingCategory)),
+    ("severity", "category", "potential_edge_case"),
+    [
+        (severity, category, flag)
+        for severity, category in itertools.product(FindingSeverity, FindingCategory)
+        for flag in (False, True)
+    ],
 )
 def test_judge_candidate_group_sql_predicate_parity_matrix(
     severity: FindingSeverity,
     category: FindingCategory,
+    potential_edge_case: bool,
 ):
     """Pass 3 SQL predicate must stay aligned with is_judge_candidate (full matrix)."""
-    expected = severity in (FindingSeverity.error, FindingSeverity.critical) or (
-        category == FindingCategory.security
-        and severity_rank(severity) >= severity_rank(FindingSeverity.warning)
+    expected = (
+        potential_edge_case
+        or severity in (FindingSeverity.error, FindingSeverity.critical)
+        or (
+            category == FindingCategory.security
+            and severity_rank(severity) >= severity_rank(FindingSeverity.warning)
+        )
     )
-    assert is_judge_candidate(severity=severity, category=category) is expected
+    assert (
+        is_judge_candidate(
+            severity=severity,
+            category=category,
+            potential_edge_case=potential_edge_case,
+        )
+        is expected
+    )
+
+
+def test_is_judge_candidate_flagged_warning_bug_true():
+    assert is_judge_candidate(
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+        potential_edge_case=True,
+    )
+
+
+def test_is_judge_candidate_flagged_info_true():
+    assert is_judge_candidate(
+        severity=FindingSeverity.info,
+        category=FindingCategory.bug,
+        potential_edge_case=True,
+    )
+
+
+def test_is_judge_candidate_default_flag_keeps_unflagged_warning_false():
+    assert not is_judge_candidate(
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+    )
 
 
 def test_judge_candidate_group_sql_predicate_compiles():
@@ -100,6 +139,7 @@ def test_judge_candidate_group_sql_predicate_compiles():
     compiled = str(stmt.compile())
     assert "severity" in compiled
     assert "category" in compiled
+    assert "potential_edge_case" in compiled
 
 
 def test_judge_candidate_loader_filters_on_finding_severity_category():

@@ -294,16 +294,30 @@ def test_pass3_verification_escalation_select_orders_and_limits():
 
 
 @pytest.mark.parametrize(
-    ("resolution_status", "active", "same_revision", "compare_failed", "severity", "category", "expected"),
+    (
+        "resolution_status",
+        "active",
+        "same_revision",
+        "compare_failed",
+        "severity",
+        "category",
+        "potential_edge_case",
+        "expected",
+    ),
     [
-        (ResolutionStatus.still_open, True, False, False, FindingSeverity.error, FindingCategory.bug, True),
-        (ResolutionStatus.addressed, True, False, False, FindingSeverity.error, FindingCategory.bug, False),
-        (ResolutionStatus.still_open, False, False, False, FindingSeverity.error, FindingCategory.bug, False),
-        (ResolutionStatus.still_open, True, True, False, FindingSeverity.error, FindingCategory.bug, False),
-        (ResolutionStatus.still_open, True, False, True, FindingSeverity.error, FindingCategory.bug, False),
-        (ResolutionStatus.still_open, True, False, False, FindingSeverity.info, FindingCategory.bug, False),
-        (ResolutionStatus.still_open, True, False, False, FindingSeverity.critical, FindingCategory.bug, True),
-        (ResolutionStatus.still_open, True, False, False, FindingSeverity.error, FindingCategory.security, True),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.error, FindingCategory.bug, False, True),
+        (ResolutionStatus.addressed, True, False, False, FindingSeverity.error, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, False, False, False, FindingSeverity.error, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, True, True, False, FindingSeverity.error, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, True, False, True, FindingSeverity.error, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.info, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.critical, FindingCategory.bug, False, True),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.error, FindingCategory.security, False, True),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.warning, FindingCategory.bug, True, True),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.info, FindingCategory.bug, True, True),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.warning, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, True, False, False, FindingSeverity.info, FindingCategory.bug, False, False),
+        (ResolutionStatus.still_open, False, True, True, FindingSeverity.info, FindingCategory.bug, True, False),
     ],
 )
 def test_verification_escalation_candidate_matrix(
@@ -313,6 +327,7 @@ def test_verification_escalation_candidate_matrix(
     compare_failed: bool,
     severity: FindingSeverity,
     category: FindingCategory,
+    potential_edge_case: bool,
     expected: bool,
 ):
     current_revision_id = uuid.uuid4()
@@ -326,6 +341,7 @@ def test_verification_escalation_candidate_matrix(
         title="Bug",
         message="msg",
         file_path="app/a.py",
+        potential_edge_case=potential_edge_case,
         last_seen_revision_id=current_revision_id if same_revision else uuid.uuid4(),
         resolution_status=resolution_status,
         closure_blocked_reason=COMPARE_FAILED_REASON if compare_failed else None,

@@ -181,7 +181,14 @@ def _judge_failure_artifact(
     )
 
 
-def is_judge_candidate(*, severity: FindingSeverity, category: FindingCategory) -> bool:
+def is_judge_candidate(
+    *,
+    severity: FindingSeverity,
+    category: FindingCategory,
+    potential_edge_case: bool = False,
+) -> bool:
+    if potential_edge_case is True:
+        return True
     if severity in (FindingSeverity.error, FindingSeverity.critical):
         return True
     return (
@@ -202,6 +209,7 @@ def judge_candidate_group_sql_predicate():
                 (FindingSeverity.warning, FindingSeverity.error, FindingSeverity.critical),
             ),
         ),
+        GitHubFindingGroupORM.potential_edge_case.is_(True),
     )
 
 
@@ -289,7 +297,11 @@ async def _load_judge_candidates(
         group = await session.get(GitHubFindingGroupORM, finding.group_id)
         if group is None or group.state == GitHubFindingGroupState.resolved:
             continue
-        if not is_judge_candidate(severity=finding.severity, category=finding.category):
+        if not is_judge_candidate(
+            severity=finding.severity,
+            category=finding.category,
+            potential_edge_case=finding.potential_edge_case is True,
+        ):
             continue
         candidates.append((finding, group))
 
