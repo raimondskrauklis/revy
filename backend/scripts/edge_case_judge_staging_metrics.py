@@ -21,6 +21,7 @@ from typing import Any
 
 import asyncpg
 
+from app.services.github_finding_judge import JUDGE_MAX_PER_RUN
 from scripts.staging_metrics_common import (
     database_name,
     parse_since,
@@ -29,7 +30,6 @@ from scripts.staging_metrics_common import (
 )
 
 DEFAULT_WINDOW_DAYS = 14
-JUDGE_MAX_PER_RUN = 10
 
 _FINDINGS_FLAG_SQL = """
 SELECT count(*)::int AS findings,
@@ -80,7 +80,7 @@ WITH manifests AS (
 )
 SELECT count(*)::int AS total_candidates,
        count(*) FILTER (
-         WHERE c->>'user_prompt' LIKE '%Edge case flagged by reviewer: yes%'
+         WHERE coalesce((c->>'potential_edge_case')::boolean, false)
        )::int AS flagged_candidates,
        count(*) FILTER (WHERE c->>'outcome' IS NOT NULL)::int AS with_outcome,
        count(*) FILTER (WHERE c->>'outcome' IS NULL)::int AS missing_outcome,

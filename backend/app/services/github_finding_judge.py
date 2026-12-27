@@ -68,6 +68,7 @@ class JudgeCandidateArtifact:
     outcome: str | None
     file_patch_chars: int | None = None
     retrieval_context_chars: int | None = None
+    potential_edge_case: bool = False
     lock_ids_cited: list[str] | None = None
     raw_response_text: str | None = None
     parse_error: str | None = None
@@ -167,6 +168,7 @@ def _judge_failure_artifact(
     file_patch_chars: int | None,
     exc: Exception,
     retrieval_context_chars: int | None = None,
+    potential_edge_case: bool = False,
     retry_count: int = 0,
 ) -> JudgeCandidateArtifact:
     raw_response_text, parse_error, _ = judge_failure_trace_fields(exc)
@@ -180,6 +182,7 @@ def _judge_failure_artifact(
         outcome=None,
         file_patch_chars=file_patch_chars,
         retrieval_context_chars=retrieval_context_chars,
+        potential_edge_case=potential_edge_case,
         lock_ids_cited=None,
         retry_count=retry_count,
     )
@@ -423,6 +426,7 @@ async def _run_judge_llm_loop(
                             user_prompt=user_prompt,
                             file_patch_chars=patch_chars,
                             retrieval_context_chars=retrieval_context_chars,
+                            potential_edge_case=group.potential_edge_case is True,
                             exc=exc,
                             retry_count=getattr(exc, "judge_retry_count", retry_count),
                         )
@@ -464,6 +468,7 @@ async def _run_judge_llm_loop(
                         outcome=outcome_str,
                         file_patch_chars=patch_chars,
                         retrieval_context_chars=retrieval_context_chars,
+                        potential_edge_case=group.potential_edge_case is True,
                         lock_ids_cited=lock_ids_cited,
                         retry_count=retry_count,
                         input_tokens=input_tokens,

@@ -66,3 +66,12 @@ def test_metrics_sql_references_expected_sources():
     assert "potential_edge_case" in _OUTCOME_MIX_SQL
     assert "github_pipeline_runs" in _FLAGGED_ROUTING_SQL
     assert "file_patch_chars" in _MANIFEST_CANDIDATES_SQL
+    assert "user_prompt' LIKE" not in _MANIFEST_CANDIDATES_SQL
+    assert "(c->>'potential_edge_case')::boolean" in _MANIFEST_CANDIDATES_SQL
+
+
+def test_metrics_reuses_production_judge_cap():
+    from app.services.github_finding_judge import JUDGE_MAX_PER_RUN as prod_cap
+    from scripts.edge_case_judge_staging_metrics import JUDGE_MAX_PER_RUN as script_cap
+
+    assert script_cap == prod_cap
