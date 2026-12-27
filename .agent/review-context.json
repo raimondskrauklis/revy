@@ -1,21 +1,21 @@
 {
-  "active_program": "keycloak-theme",
+  "active_program": "edge-case-judge",
   "programs": [
     {
-      "id": "keycloak-theme",
-      "scope": ["infra/keycloak/**"],
+      "id": "edge-case-judge",
+      "scope": ["backend/**"],
       "paths": [
         {
-          "path": "docs/visual-identity/keycloak-theme/KEYCLOAK_THEME_P0_EXECUTION.md",
-          "description": "Keycloak login theme — P0 execution (inspector, read-only)"
+          "path": "docs/review-pipeline/edge-case-judge/EDGE_CASE_JUDGE_P0_EXECUTION.md",
+          "description": "Edge-case judge routing — P0 execution (flag, gate, migration)"
         },
         {
-          "path": "docs/visual-identity/keycloak-theme/KEYCLOAK_THEME_FINDINGS.md",
-          "description": "Keycloak login theme — findings (KC 26, keycloak.v2, dark tokens, decisions registry)"
+          "path": "docs/review-pipeline/edge-case-judge/EDGE_CASE_JUDGE_FINDINGS.md",
+          "description": "Edge-case judge routing — findings and decisions registry (ED-Q1–Q10)"
         },
         {
-          "path": "docs/visual-identity/keycloak-theme/KEYCLOAK_THEME_GENERAL_PLAN.md",
-          "description": "Keycloak login theme — general plan (P0–P3 goals and deliverables)"
+          "path": "docs/review-pipeline/edge-case-judge/EDGE_CASE_JUDGE_GENERAL_PLAN.md",
+          "description": "Edge-case judge routing — general plan (P0–P3 goals and deliverables)"
         }
       ]
     }

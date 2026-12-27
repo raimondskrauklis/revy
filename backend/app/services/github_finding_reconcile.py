@@ -152,6 +152,7 @@ def _copy_finding_attributes(
     group.message = finding.message
     group.file_path = finding.file_path
     group.start_line = finding.start_line
+    group.potential_edge_case = finding.potential_edge_case
 
 
 async def _bind_group_for_finding(
@@ -216,6 +217,7 @@ async def _bind_group_for_finding(
             file_path=finding.file_path,
             start_line=finding.start_line,
             claim_slot=finding_claim_slot,
+            potential_edge_case=finding.potential_edge_case,
             last_seen_revision_id=revision_id,
         )
         session.add(group)

@@ -474,6 +474,63 @@ async def test_publishable_fingerprints_for_run():
     assert result == {str(group_id)}
 
 
+@pytest.mark.asyncio
+async def test_publishable_fingerprints_withholds_flagged_warning_until_judge_outcome():
+    from app.models.github_finding import GitHubFindingORM
+
+    review_run_id = uuid.uuid4()
+    pull_request_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
+    group_id = uuid.uuid4()
+
+    group = GitHubFindingGroupORM(
+        id=group_id,
+        workspace_id=workspace_id,
+        pull_request_id=pull_request_id,
+        fingerprint="fp-flagged",
+        state=GitHubFindingGroupState.active,
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+        title="Rare race",
+        message="Concurrent retry overlaps",
+        file_path="app/main.py",
+        potential_edge_case=True,
+        last_seen_revision_id=uuid.uuid4(),
+    )
+    finding = GitHubFindingORM(
+        review_run_id=review_run_id,
+        workspace_id=workspace_id,
+        group_id=group_id,
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+        title="Rare race",
+        message="Concurrent retry overlaps",
+        file_path="app/main.py",
+        start_line=3,
+        potential_edge_case=True,
+    )
+
+    session = AsyncMock()
+    session.scalars = AsyncMock(side_effect=[[], [finding]])
+    session.get = AsyncMock(return_value=group)
+
+    withheld = await github_publish._publishable_fingerprints_for_run(
+        session,
+        review_run_id=review_run_id,
+        pull_request_id=pull_request_id,
+    )
+    assert withheld == set()
+
+    session.scalars = AsyncMock(side_effect=[[group_id], [finding]])
+
+    published = await github_publish._publishable_fingerprints_for_run(
+        session,
+        review_run_id=review_run_id,
+        pull_request_id=pull_request_id,
+    )
+    assert published == {str(group_id)}
+
+
 def test_fingerprint_thread_ids_from_index():
     index = {100: "PRRT_a", 200: "PRRT_b"}
     comment_map = {"fp1": 100, "fp2": 300}

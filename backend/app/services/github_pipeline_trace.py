@@ -774,6 +774,8 @@ async def record_judge_pipeline_step(
             "evidence_snippet": item.evidence_snippet,
             "user_prompt": item.user_prompt,
             "file_patch_chars": item.file_patch_chars,
+            "retrieval_context_chars": item.retrieval_context_chars,
+            "potential_edge_case": item.potential_edge_case,
             "raw_response": item.raw_response,
             "raw_response_text": item.raw_response_text,
             "parse_error": item.parse_error,

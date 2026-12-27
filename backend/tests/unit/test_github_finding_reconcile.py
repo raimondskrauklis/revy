@@ -207,6 +207,60 @@ async def test_reconcile_creates_new_group():
 
 
 @pytest.mark.asyncio
+async def test_reconcile_copies_potential_edge_case_to_group():
+    review_run_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
+    revision_id = uuid.uuid4()
+    pull_request_id = uuid.uuid4()
+
+    run = GitHubReviewRunORM(
+        revision_id=revision_id,
+        workspace_id=workspace_id,
+        status=GitHubReviewRunStatus.completed,
+        profile=ReviewProfile.standard,
+        provider="moonshot",
+    )
+    run.id = review_run_id
+
+    revision = GitHubPullRequestRevisionORM(
+        pull_request_id=pull_request_id,
+        revision_number=1,
+        head_sha="abc",
+    )
+    revision.id = revision_id
+
+    finding = GitHubFindingORM(
+        review_run_id=review_run_id,
+        workspace_id=workspace_id,
+        severity=FindingSeverity.warning,
+        category=FindingCategory.bug,
+        title="Rare race on retry",
+        message="Concurrent retry can double-apply when token rotates mid-flight",
+        file_path="app/retry.py",
+        potential_edge_case=True,
+    )
+    finding.id = uuid.uuid4()
+
+    def _add(obj: object) -> None:
+        if isinstance(obj, GitHubFindingGroupORM) and obj.id is None:
+            obj.id = uuid.uuid4()
+
+    session = AsyncMock()
+    session.get = AsyncMock(side_effect=[run, revision])
+    session.scalars = AsyncMock(side_effect=[[finding], []])
+    session.scalar = AsyncMock(return_value=None)
+    session.add = MagicMock(side_effect=_add)
+    session.flush = AsyncMock()
+
+    group_ids = await reconcile_review_run(session, review_run_id=review_run_id)
+
+    assert len(group_ids) == 1
+    added = session.add.call_args.args[0]
+    assert isinstance(added, GitHubFindingGroupORM)
+    assert added.potential_edge_case is True
+
+
+@pytest.mark.asyncio
 async def test_reconcile_accepts_string_category_on_finding():
     review_run_id = uuid.uuid4()
     workspace_id = uuid.uuid4()

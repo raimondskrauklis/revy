@@ -210,6 +210,54 @@ def test_parse_finding_row_accepts_valid():
     assert parsed is not None
     assert parsed["severity"] == FindingSeverity.error
     assert parsed["category"] == FindingCategory.security
+    assert parsed["potential_edge_case"] is False
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        (True, True),
+        (False, False),
+        ("__missing__", False),
+        ("true", False),
+        (None, False),
+        (1, False),
+    ],
+)
+def test_parse_finding_row_potential_edge_case(raw_value, expected):
+    raw = {
+        "severity": "warning",
+        "category": "bug",
+        "title": "Rare race",
+        "message": "Concurrent retry overlaps",
+        "file_path": "app/retry.py",
+        "start_line": 3,
+    }
+    if raw_value != "__missing__":
+        raw["potential_edge_case"] = raw_value
+    parsed, reason = github_review._parse_finding_row(raw)
+    assert reason is None
+    assert parsed is not None
+    assert parsed["potential_edge_case"] is expected
+
+
+def test_parse_finding_rows_potential_edge_case_not_a_drop_reason():
+    rows, report = github_review.parse_finding_rows(
+        [
+            {
+                "severity": "warning",
+                "category": "bug",
+                "title": "Rare race",
+                "message": "Concurrent retry overlaps",
+                "potential_edge_case": "true",
+            }
+        ]
+    )
+    assert len(rows) == 1
+    assert rows[0]["potential_edge_case"] is False
+    assert report["parsed_count"] == 1
+    assert report["dropped_count"] == 0
+    assert report["drop_reasons"] == {}
 
 
 def test_parse_finding_row_accepts_suggestion():
@@ -625,6 +673,119 @@ async def test_run_review_run_persists_evidence_snippet_from_diff():
     assert len(added) == 1
     assert added[0].evidence_snippet is not None
     assert "new_line" in added[0].evidence_snippet
+    assert added[0].retrieval_context is None
+
+
+@pytest.mark.asyncio
+async def test_run_review_run_persists_capped_retrieval_context_from_supplemental():
+    from app.schemas.github_indexing import GitHubChunkSearchResult
+
+    review_run_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
+    revision_id = uuid.uuid4()
+    pull_request_id = uuid.uuid4()
+    repository_id = uuid.uuid4()
+
+    run = GitHubReviewRunORM(
+        revision_id=revision_id,
+        workspace_id=workspace_id,
+        status=GitHubReviewRunStatus.pending,
+        profile=ReviewProfile.standard,
+        provider="moonshot",
+    )
+    run.id = review_run_id
+
+    from app.models.github_pull_request import GitHubPullRequestORM, GitHubPullRequestRevisionORM
+
+    revision = GitHubPullRequestRevisionORM(
+        pull_request_id=pull_request_id,
+        revision_number=1,
+        head_sha="abc",
+    )
+    revision.id = revision_id
+
+    pull_request = GitHubPullRequestORM(
+        repository_id=repository_id,
+        workspace_id=workspace_id,
+        installation_id=uuid.uuid4(),
+        github_pull_request_id=1,
+        number=1,
+        title="Fix bug",
+        state=GitHubPullRequestState.open,
+        head_sha="abc",
+        head_ref="feature",
+        base_ref="main",
+        revision_count=1,
+    )
+    pull_request.id = pull_request_id
+
+    session = AsyncMock()
+    session.get = AsyncMock(side_effect=[run, revision, pull_request])
+    session.flush = AsyncMock()
+    session.execute = _session_execute_mock()
+
+    added: list = []
+    session.add = MagicMock(side_effect=lambda obj: added.append(obj))
+
+    chunk = GitHubChunkSearchResult(
+        id=uuid.uuid4(),
+        file_path="app/main.py",
+        chunk_index=0,
+        content="c" * 3000,
+        score=0.5,
+    )
+    context_pack = github_review.ReviewContextPack(
+        prompt="review prompt",
+        manifest={"index_mode": "diff"},
+        patches_by_file={"app/main.py": "@@ -1,1 +1,2 @@\n-old\n+new_line\n"},
+        supplemental=(
+            github_review.ScopedChunkHit(
+                hit=chunk,
+                lens="logic bugs",
+                in_diff=True,
+                rank=1,
+            ),
+        ),
+    )
+    llm_payload = json.dumps(
+        {
+            "findings": [
+                {
+                    "severity": "warning",
+                    "category": "bug",
+                    "title": "Rare race",
+                    "message": "Concurrent retry overlaps",
+                    "file_path": "app/main.py",
+                    "start_line": 1,
+                    "potential_edge_case": True,
+                },
+            ]
+        }
+    )
+
+    index_job = _completed_index_job(revision_id=revision_id, workspace_id=workspace_id)
+    with patch(
+        "app.services.github_review.get_latest_completed_index_job",
+        AsyncMock(return_value=index_job),
+    ):
+        with patch(
+            "app.services.github_review.prepare_review_context",
+            AsyncMock(return_value=context_pack),
+        ):
+            with patch(
+                "app.services.github_review.resolve_model",
+                AsyncMock(return_value=ModelRef(provider="moonshot", model_id="kimi-k2.7-code")),
+            ):
+                with patch(
+                    "app.services.github_review._call_llm",
+                    AsyncMock(return_value=llm_payload),
+                ):
+                    result = await github_review.run_review_run(session, review_run_id=review_run_id)
+
+    assert result.run.status == GitHubReviewRunStatus.completed
+    assert len(added) == 1
+    assert added[0].potential_edge_case is True
+    assert added[0].retrieval_context == "c" * 2048
 
 
 @pytest.mark.asyncio
@@ -1233,6 +1394,75 @@ def test_resolve_evidence_snippet_uses_supplemental_when_hunk_misses():
         supplemental_top_by_file=supplemental,
     )
     assert snippet == "retrieval fallback"
+
+
+def test_resolve_retrieval_context_returns_capped_chunk_content():
+    from app.schemas.github_indexing import GitHubChunkSearchResult
+
+    content = "r" * 3000
+    chunk = GitHubChunkSearchResult(
+        id=uuid.uuid4(),
+        file_path="app/main.py",
+        chunk_index=0,
+        content=content,
+        score=0.5,
+    )
+    supplemental = {
+        "app/main.py": github_review.ScopedChunkHit(
+            hit=chunk,
+            lens="logic bugs",
+            in_diff=True,
+            rank=1,
+        )
+    }
+    retrieval = github_review.resolve_retrieval_context(
+        file_path="app/main.py",
+        supplemental_top_by_file=supplemental,
+    )
+    assert retrieval is not None
+    assert len(retrieval) == 2048
+    assert retrieval == content[:2048]
+
+
+def test_resolve_retrieval_context_normalized_lookup_and_absent():
+    from app.schemas.github_indexing import GitHubChunkSearchResult
+
+    chunk = GitHubChunkSearchResult(
+        id=uuid.uuid4(),
+        file_path="./app/main.py",
+        chunk_index=0,
+        content="chunk body",
+        score=0.5,
+    )
+    supplemental = {
+        "./app/main.py": github_review.ScopedChunkHit(
+            hit=chunk,
+            lens="logic bugs",
+            in_diff=True,
+            rank=1,
+        )
+    }
+    assert (
+        github_review.resolve_retrieval_context(
+            file_path="app/main.py",
+            supplemental_top_by_file=supplemental,
+        )
+        == "chunk body"
+    )
+    assert (
+        github_review.resolve_retrieval_context(
+            file_path="app/other.py",
+            supplemental_top_by_file=supplemental,
+        )
+        is None
+    )
+    assert (
+        github_review.resolve_retrieval_context(
+            file_path=None,
+            supplemental_top_by_file=supplemental,
+        )
+        is None
+    )
 
 
 def test_resolve_evidence_snippet_uses_supplemental_without_patch():

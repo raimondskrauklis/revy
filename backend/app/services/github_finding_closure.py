@@ -58,7 +58,10 @@ from app.services.github_resolution_metrics import (
     prior_publish_pairing_revision_ids,
 )
 from app.services.github_review import resolve_judge_code_context
-from app.services.judge_prompt_context import judge_prompt_file_patch_chars
+from app.services.judge_prompt_context import (
+    judge_prompt_file_patch_chars,
+    truncate_judge_retrieval_context,
+)
 from app.services.model_policy import ModelRole, resolve_model
 
 logger = get_logger(__name__)
@@ -88,7 +91,11 @@ def is_verification_escalation_candidate(
         return False
     if current_revision_id is not None and group.last_seen_revision_id == current_revision_id:
         return False
-    return is_judge_candidate(severity=group.severity, category=group.category)
+    return is_judge_candidate(
+        severity=group.severity,
+        category=group.category,
+        potential_edge_case=group.potential_edge_case is True,
+    )
 
 
 def verification_escalation_candidate_sql_filters(
@@ -456,12 +463,17 @@ async def verify_still_open_escalation_groups(
                 )
                 evidence_snippet = code_context.evidence_snippet
 
+            capped_retrieval = truncate_judge_retrieval_context(
+                finding.retrieval_context if finding is not None else None
+            )
+            retrieval_context_chars = len(capped_retrieval) if capped_retrieval else None
             user_prompt = anthropic_review.build_verification_judge_prompt(
                 group=group,
                 push_delta_patch=push_delta_patch or None,
                 evidence_snippet=evidence_snippet,
                 start_line=finding.start_line if finding is not None else None,
                 end_line=finding.end_line if finding is not None else None,
+                retrieval_context=capped_retrieval,
             )
             patch_chars = judge_prompt_file_patch_chars(
                 evidence_snippet,
@@ -494,6 +506,7 @@ async def verify_still_open_escalation_groups(
                         evidence_snippet=evidence_snippet,
                         user_prompt=user_prompt,
                         file_patch_chars=patch_chars,
+                        retrieval_context_chars=retrieval_context_chars,
                         exc=exc,
                         retry_count=getattr(exc, "judge_retry_count", retry_count),
                     )
@@ -530,6 +543,7 @@ async def verify_still_open_escalation_groups(
                     raw_response=anthropic_review.judge_raw_response_with_usage(raw),
                     outcome=outcome_str,
                     file_patch_chars=patch_chars,
+                    retrieval_context_chars=retrieval_context_chars,
                     retry_count=retry_count,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens,

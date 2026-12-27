@@ -41,6 +41,7 @@ from app.services.judge_prompt_context import (
     format_judge_engineering_context,
     judge_prompt_file_patch_chars,
     resolve_judge_prompt_file_patch,
+    truncate_judge_retrieval_context,
 )
 from app.services.model_policy import ModelRef, ModelRole, resolve_model
 
@@ -66,6 +67,8 @@ class JudgeCandidateArtifact:
     raw_response: dict[str, Any] | None
     outcome: str | None
     file_patch_chars: int | None = None
+    retrieval_context_chars: int | None = None
+    potential_edge_case: bool = False
     lock_ids_cited: list[str] | None = None
     raw_response_text: str | None = None
     parse_error: str | None = None
@@ -164,6 +167,8 @@ def _judge_failure_artifact(
     user_prompt: str,
     file_patch_chars: int | None,
     exc: Exception,
+    retrieval_context_chars: int | None = None,
+    potential_edge_case: bool = False,
     retry_count: int = 0,
 ) -> JudgeCandidateArtifact:
     raw_response_text, parse_error, _ = judge_failure_trace_fields(exc)
@@ -176,12 +181,21 @@ def _judge_failure_artifact(
         parse_error=parse_error,
         outcome=None,
         file_patch_chars=file_patch_chars,
+        retrieval_context_chars=retrieval_context_chars,
+        potential_edge_case=potential_edge_case,
         lock_ids_cited=None,
         retry_count=retry_count,
     )
 
 
-def is_judge_candidate(*, severity: FindingSeverity, category: FindingCategory) -> bool:
+def is_judge_candidate(
+    *,
+    severity: FindingSeverity,
+    category: FindingCategory,
+    potential_edge_case: bool = False,
+) -> bool:
+    if potential_edge_case is True:
+        return True
     if severity in (FindingSeverity.error, FindingSeverity.critical):
         return True
     return (
@@ -202,6 +216,7 @@ def judge_candidate_group_sql_predicate():
                 (FindingSeverity.warning, FindingSeverity.error, FindingSeverity.critical),
             ),
         ),
+        GitHubFindingGroupORM.potential_edge_case.is_(True),
     )
 
 
@@ -213,6 +228,7 @@ def _build_judge_prompt(
     end_line: int | None = None,
     suggestion: str | None = None,
     file_patch: str | None = None,
+    retrieval_context: str | None = None,
     engineering_block: str | None = None,
 ) -> str:
     parts = [
@@ -224,6 +240,8 @@ def _build_judge_prompt(
         f"Category: {stored_enum_value(group.category)}",
         f"File: {group.file_path or 'n/a'}",
         f"Message: {group.message}",
+        "Edge case flagged by reviewer: "
+        + ("yes" if group.potential_edge_case is True else "no"),
     ]
     if start_line is not None:
         line_ref = str(start_line)
@@ -261,7 +279,43 @@ def _build_judge_prompt(
                 prompt_patch,
             ]
         )
+    capped_retrieval = truncate_judge_retrieval_context(retrieval_context)
+    if capped_retrieval:
+        parts.extend(
+            [
+                "",
+                "Retrieval context (reviewer supplemental):",
+                capped_retrieval,
+            ]
+        )
     return "\n".join(parts)
+
+
+def _judge_candidate_tier(finding: GitHubFindingORM, group: GitHubFindingGroupORM) -> int:
+    severity = finding.severity
+    category = finding.category
+    if severity in (FindingSeverity.error, FindingSeverity.critical):
+        return 0
+    if (
+        category == FindingCategory.security
+        and severity_rank(severity) >= severity_rank(FindingSeverity.warning)
+    ):
+        return 1
+    if finding.potential_edge_case is True:
+        return 2
+    if group.potential_edge_case is True:
+        return 2
+    return 3
+
+
+def order_judge_candidates(
+    candidates: list[tuple[GitHubFindingORM, GitHubFindingGroupORM]],
+) -> list[tuple[GitHubFindingORM, GitHubFindingGroupORM]]:
+    """Deterministic priority: error/critical, security>=warning, flagged edges, rest."""
+    return sorted(
+        candidates,
+        key=lambda pair: _judge_candidate_tier(pair[0], pair[1]),
+    )
 
 
 async def _load_judge_candidates(
@@ -289,7 +343,11 @@ async def _load_judge_candidates(
         group = await session.get(GitHubFindingGroupORM, finding.group_id)
         if group is None or group.state == GitHubFindingGroupState.resolved:
             continue
-        if not is_judge_candidate(severity=finding.severity, category=finding.category):
+        if not is_judge_candidate(
+            severity=finding.severity,
+            category=finding.category,
+            potential_edge_case=finding.potential_edge_case is True,
+        ):
             continue
         candidates.append((finding, group))
 
@@ -311,7 +369,7 @@ async def _run_judge_llm_loop(
     engineering_block = format_judge_engineering_context(engineering_pack)
     lock_ids_cited = list(engineering_pack.lock_ids) if engineering_pack and engineering_pack.lock_ids else None
     async with httpx.AsyncClient(timeout=float(settings.revy_revision_timeout_standard_seconds)) as client:
-        for finding, group in candidates[:JUDGE_MAX_PER_RUN]:
+        for finding, group in order_judge_candidates(candidates)[:JUDGE_MAX_PER_RUN]:
             existing = await session.scalar(
                 select(GitHubFindingJudgeOutcomeORM.id).where(
                     GitHubFindingJudgeOutcomeORM.review_run_id == review_run_id,
@@ -330,6 +388,8 @@ async def _run_judge_llm_loop(
             evidence_snippet = finding.evidence_snippet or code_context.evidence_snippet
             file_patch = code_context.file_patch
             patch_chars = judge_prompt_file_patch_chars(evidence_snippet, file_patch)
+            capped_retrieval = truncate_judge_retrieval_context(finding.retrieval_context)
+            retrieval_context_chars = len(capped_retrieval) if capped_retrieval else None
             user_prompt = _build_judge_prompt(
                 group=group,
                 evidence_snippet=evidence_snippet,
@@ -337,6 +397,7 @@ async def _run_judge_llm_loop(
                 end_line=finding.end_line,
                 suggestion=finding.suggestion,
                 file_patch=file_patch,
+                retrieval_context=capped_retrieval,
                 engineering_block=engineering_block,
             )
             raw: dict[str, Any] | None = None
@@ -364,6 +425,8 @@ async def _run_judge_llm_loop(
                             evidence_snippet=evidence_snippet,
                             user_prompt=user_prompt,
                             file_patch_chars=patch_chars,
+                            retrieval_context_chars=retrieval_context_chars,
+                            potential_edge_case=group.potential_edge_case is True,
                             exc=exc,
                             retry_count=getattr(exc, "judge_retry_count", retry_count),
                         )
@@ -404,6 +467,8 @@ async def _run_judge_llm_loop(
                         raw_response=anthropic_review.judge_raw_response_with_usage(raw),
                         outcome=outcome_str,
                         file_patch_chars=patch_chars,
+                        retrieval_context_chars=retrieval_context_chars,
+                        potential_edge_case=group.potential_edge_case is True,
                         lock_ids_cited=lock_ids_cited,
                         retry_count=retry_count,
                         input_tokens=input_tokens,

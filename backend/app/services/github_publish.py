@@ -838,7 +838,11 @@ async def _publishable_fingerprints_for_run(
         if group is None or group.pull_request_id != pull_request_id:
             continue
         if (
-            is_judge_candidate(severity=finding.severity, category=finding.category)
+            is_judge_candidate(
+                severity=finding.severity,
+                category=finding.category,
+                potential_edge_case=finding.potential_edge_case is True,
+            )
             and group.id not in outcome_group_ids
             and group.state != GitHubFindingGroupState.resolved
         ):
@@ -1461,7 +1465,11 @@ async def publishable_groups_for_review_run(
         if group.state == GitHubFindingGroupState.resolved:
             publishable[group.id] = group
             continue
-        if not is_judge_candidate(severity=finding.severity, category=finding.category):
+        if not is_judge_candidate(
+            severity=finding.severity,
+            category=finding.category,
+            potential_edge_case=finding.potential_edge_case is True,
+        ):
             publishable[group.id] = group
             continue
         if group.id in outcome_group_ids:
@@ -1790,7 +1798,11 @@ async def _build_publish_surface(
                     },
                 )
                 continue
-            if is_judge_candidate(severity=finding.severity, category=finding.category):
+            if is_judge_candidate(
+                severity=finding.severity,
+                category=finding.category,
+                potential_edge_case=finding.potential_edge_case is True,
+            ):
                 outcome = await session.scalar(
                     select(GitHubFindingJudgeOutcomeORM.id).where(
                         GitHubFindingJudgeOutcomeORM.review_run_id == job.review_run_id,

@@ -733,6 +733,7 @@ async def test_record_judge_pipeline_step_includes_verification_manifest():
         raw_response={"outcome": "dismissed", "usage": {"input_tokens": 50, "output_tokens": 5}},
         outcome="dismissed",
         file_patch_chars=42,
+        retrieval_context_chars=17,
         input_tokens=50,
         output_tokens=5,
     )
@@ -763,6 +764,12 @@ async def test_record_judge_pipeline_step_includes_verification_manifest():
     assert manifest_artifact.content_json["verification_judged_count"] == 1
     assert len(manifest_artifact.content_json["verification_candidates"]) == 1
     assert manifest_artifact.content_json["verification_group_ids"]
+    assert (
+        manifest_artifact.content_json["verification_candidates"][0][
+            "retrieval_context_chars"
+        ]
+        == 17
+    )
 
 
 @pytest.mark.asyncio
