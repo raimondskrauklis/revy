@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     environment: str
     database_url: str
     test_database_url: str | None = None
+    production_database_url: str | None = None
     redis_url: str
     secret_key: str
     allowed_origins: str

@@ -20,13 +20,22 @@ from app.models.base import Base
 config = context.config
 
 # CI / local test DB: alembic -x test=true upgrade head
-test_mode = context.get_x_argument(as_dictionary=True).get("test", "").lower() == "true"
+# Staging DB:        alembic -x prod=true upgrade head
+x_args = context.get_x_argument(as_dictionary=True)
+test_mode = x_args.get("test", "").lower() == "true"
+prod_mode = x_args.get("prod", "").lower() == "true"
 if test_mode:
     db_url = os.environ.get("TEST_DATABASE_URL") or (
         str(settings.test_database_url) if settings.test_database_url else None
     )
     if not db_url:
         raise ValueError("TEST_DATABASE_URL required for test mode (backend/.env)")
+elif prod_mode:
+    db_url = os.environ.get("PRODUCTION_DATABASE_URL") or (
+        str(settings.production_database_url) if settings.production_database_url else None
+    )
+    if not db_url:
+        raise ValueError("PRODUCTION_DATABASE_URL required for prod mode (backend/.env)")
 else:
     db_url = str(settings.database_url)
 
