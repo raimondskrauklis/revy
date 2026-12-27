@@ -27,10 +27,10 @@ def resolve_judge_prompt_file_patch(
 
 
 def truncate_judge_retrieval_context(retrieval_context: str | None) -> str | None:
-    """Cap reviewer retrieval chunk for prompt + ingest persistence."""
+    """Cap reviewer retrieval chunk for prompt + ingest persistence (UTF-8 byte-aware)."""
     if not retrieval_context or not retrieval_context.strip():
         return None
-    return retrieval_context[:JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS]
+    return _truncate_utf8(retrieval_context, JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS)
 
 
 def judge_prompt_file_patch_chars(

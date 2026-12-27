@@ -661,6 +661,20 @@ def _judge_prompt_group():
     )
 
 
+def test_truncate_judge_retrieval_context_is_utf8_byte_aware():
+    from app.services.judge_prompt_context import (
+        JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS,
+        truncate_judge_retrieval_context,
+    )
+
+    text = "ė" * (JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS + 10)
+    truncated = truncate_judge_retrieval_context(text)
+    assert truncated is not None
+    assert len(truncated.encode("utf-8")) <= JUDGE_RETRIEVAL_CONTEXT_MAX_CHARS
+    assert truncated.encode("utf-8").decode("utf-8") == truncated
+    assert truncate_judge_retrieval_context("   ") is None
+
+
 def test_build_judge_prompt_edge_case_flag_line():
     unflagged = _build_judge_prompt(
         group=_judge_prompt_group(),
