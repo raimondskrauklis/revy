@@ -10,6 +10,7 @@ from scripts.edge_case_judge_staging_metrics import (
     _resolve_since,
     _routing_coverage_pct,
     _summarize_metrics,
+    _window_days,
 )
 
 
@@ -23,6 +24,12 @@ def test_resolve_since_uses_default_window():
 def test_resolve_since_parses_iso_with_and_without_tz():
     assert _resolve_since("2026-12-01") == datetime(2026, 12, 1, tzinfo=UTC)
     assert _resolve_since("2026-12-01T10:00:00Z") == datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+
+
+def test_window_days_reflects_actual_span():
+    now = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)
+    assert _window_days(datetime(2026, 12, 20, 12, 0, tzinfo=UTC), now=now) == 7
+    assert _window_days(now, now=now) == 0
 
 
 def test_routing_coverage_pct_handles_zero_and_partial():

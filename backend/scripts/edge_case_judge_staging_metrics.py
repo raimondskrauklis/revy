@@ -1,10 +1,11 @@
 # backend/scripts/edge_case_judge_staging_metrics.py
 """Staging metrics for edge-case-judge (P3 calibration).
 
-Reads staging via PRODUCTION_DATABASE_URL (add DATABASE_SSL_INSECURE=1 for
-DigitalOcean managed Postgres). Sources: pipeline judge manifests,
-github_finding_judge_outcomes, github_findings, github_review_runs — no new
-tables.
+Reads staging via PRODUCTION_DATABASE_URL. TLS verification uses the system CA
+store by default; for managed Postgres with a private CA, point
+``sslrootcert`` at the provider CA bundle rather than disabling verification.
+Sources: pipeline judge manifests, github_finding_judge_outcomes,
+github_findings, github_review_runs — no new tables.
 
 Window: pass ``--since <ISO UTC>`` (e.g. the P2 deploy timestamp for the
 replay). Without ``--since`` the default window is the last 14 days.
@@ -194,6 +195,14 @@ def _resolve_since(since_value: str | None, *, now: datetime | None = None) -> d
     return _default_since(now=now)
 
 
+def _window_days(since: datetime, *, now: datetime | None = None) -> int:
+    reference = now if now is not None else datetime.now(UTC)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=UTC)
+    delta = reference.astimezone(UTC) - since
+    return max(0, round(delta.total_seconds() / 86400))
+
+
 def _routing_coverage_pct(flagged_routing: dict[str, Any]) -> float | None:
     flagged = int(flagged_routing.get("flagged_findings") or 0)
     if flagged == 0:
@@ -248,7 +257,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-async def _fetch_metrics(since: datetime) -> dict[str, Any]:
+async def _fetch_metrics(since: datetime, *, now: datetime | None = None) -> dict[str, Any]:
     conn = await asyncpg.connect(staging_database_url(), ssl=ssl_context())
     try:
         findings_flag = dict(await conn.fetchrow(_FINDINGS_FLAG_SQL, since) or {})
@@ -264,7 +273,7 @@ async def _fetch_metrics(since: datetime) -> dict[str, Any]:
 
     return _summarize_metrics(
         since=since,
-        window_days=DEFAULT_WINDOW_DAYS,
+        window_days=_window_days(since, now=now),
         findings_flag=findings_flag,
         flagged_routing=flagged_routing,
         manifest_candidates=manifest_candidates,
@@ -278,7 +287,7 @@ def _print_metrics(metrics: dict[str, Any]) -> None:
     window = metrics["window"]
     print("Edge-case judge — staging metrics")
     print(f"  database: {metrics['database']}")
-    print(f"  since: {window['since']} ({window['days']}d default when --since omitted)")
+    print(f"  since: {window['since']} (span {window['days']}d)")
     print()
 
     findings = metrics.get("findings_flag") or {}
