@@ -108,6 +108,39 @@
       "conflicts_with": []
     },
     {
+      "id": "execution-peer-review-deep",
+      "tier": "planning",
+      "default_install": false,
+      "install_when": "Repo uses execution plans before LOOP and wants bounded, output-first review",
+      "copy_scripts": false,
+      "when": "Tight read-only review of execution files P0…Pn before phase-execution; minimal exploration",
+      "requires_integrations": [],
+      "requires_paths": ["docs/"],
+      "conflicts_with": []
+    },
+    {
+      "id": "architecture-peer-review-deep",
+      "tier": "planning",
+      "default_install": false,
+      "install_when": "Repo uses findings/general plan peer review and wants bounded review",
+      "copy_scripts": false,
+      "when": "Tight cross-check of findings + decisions + contract + general plan vs codebase; minimal exploration",
+      "requires_integrations": [],
+      "requires_paths": [],
+      "conflicts_with": []
+    },
+    {
+      "id": "phase-execution-deep",
+      "tier": "core",
+      "default_install": false,
+      "install_when": "Repo runs full program LOOP and wants execution-first, minimal-dig runner",
+      "copy_scripts": false,
+      "when": "Full program LOOP — attach execution file or plan folder; trust the plan, act immediately, verify immediately",
+      "requires_integrations": [],
+      "requires_paths": ["docs/"],
+      "conflicts_with": []
+    },
+    {
       "id": "devils-advocate",
       "tier": "planning",
       "default_install": false,
